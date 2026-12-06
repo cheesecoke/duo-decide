@@ -164,6 +164,28 @@ duo-decide/
 - Data: `lib/responsibility-cards.ts`, `context/responsibility-cards-provider.tsx`,
   migrations 025 and 026.
 
+### 6. Push notifications (iOS)
+
+- **On by default, the person in control.** Four events
+  (`lib/notification-preferences.ts`: new decision, round progressed,
+  decision completed, deadline approaching), each a switch in the settings
+  sheet's Notifications section; a missing key in
+  `profiles.notification_preferences` means on.
+- **The pre-prompt** (`components/notifications/notification-prompt.tsx`)
+  follows a person's first create or vote, never sign-in. Only its yes shows
+  iOS's dialog; either answer stamps `notification_prompt_seen_at`. After
+  that, Settings is the way in ("Open Settings" when iOS was told no).
+- `context/notifications-provider.tsx` is mounted in `app/_layout.tsx`
+  (the settings sheet is in the root Stack's header, outside the protected
+  shell): silent token registration on launch/sign-in when already allowed,
+  taps open the queue on that decision (`pendingDecisionId`), and no banner
+  for a card open on the focused queue. Sign-out deletes the device's
+  `push_tokens` row; account deletion cascades.
+- `lib/notifications.ts` is iOS only and fail-soft everywhere: no throw, no
+  blocking, a `[notifications]` warning at most.
+- Server half (migrations 029–032, `send-push-notification`) is separate.
+  Real pushes need a TestFlight build and two iPhones.
+
 ## User Psychology Considerations
 
 ### Decision Anxiety Support
@@ -401,7 +423,7 @@ uses, compiled for iOS the way Metro does) catch the ones they can.
   `ideation/2026-10-03-redesign-to-app-store.md`)
 - Partner offboarding beyond the launch minimum (duo-docs
   `ideation/2026-10-05-offboarding-partner-leaves.md`)
-- Push notifications, native Google sign-in
+- Push notifications: client shipped (§6 above); server half, the APNs key and the two-phone check pending. Native Google sign-in
 
 ## Authentication & User Model
 

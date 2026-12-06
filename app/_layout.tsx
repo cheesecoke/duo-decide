@@ -8,6 +8,7 @@ import { ThemeProvider as NavThemeProvider, DefaultTheme } from "@react-navigati
 
 import { AuthProvider } from "@/context/supabase-provider";
 import { DrawerProvider } from "@/context/drawer-provider";
+import { NotificationsProvider } from "@/context/notifications-provider";
 import Header from "@/components/layout/Header";
 import { PersonPairProvider } from "@/theme/PersonPairProvider";
 import { DEFAULT_PAIR } from "@/theme/pair-choice";
@@ -84,142 +85,147 @@ function AppLayout() {
 			<NavThemeProvider value={LightNavTheme}>
 				<AuthProvider>
 					<DrawerProvider>
-						<Stack
-							screenOptions={{
-								headerShown: false,
-								gestureEnabled: false,
-								header: ({ route, options: screenOptions }) => {
-									if (!screenOptions?.headerShown) return null;
-									return <Header {...(screenOptions as any).headerProps} />;
-								},
-							}}
-						>
-							{/* Welcome page - no header */}
-							<Stack.Screen
-								name="welcome"
-								options={{
+						{/* Push notifications. Here, not in the protected shell, because
+						    the settings sheet lives in the root Stack's header, outside
+						    that shell's tree. Inert without a session, and off iOS. */}
+						<NotificationsProvider>
+							<Stack
+								screenOptions={{
 									headerShown: false,
+									gestureEnabled: false,
+									header: ({ route, options: screenOptions }) => {
+										if (!screenOptions?.headerShown) return null;
+										return <Header {...(screenOptions as any).headerProps} />;
+									},
 								}}
-							/>
+							>
+								{/* Welcome page - no header */}
+								<Stack.Screen
+									name="welcome"
+									options={{
+										headerShown: false,
+									}}
+								/>
 
-							{/* Auth pages - header with back button */}
-							<Stack.Screen
-								name="sign-up"
-								options={
-									{
-										presentation: "modal",
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										gestureEnabled: true,
-									} as any
-								}
-							/>
-							<Stack.Screen
-								name="sign-in"
-								options={
-									{
-										presentation: "modal",
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										gestureEnabled: true,
-									} as any
-								}
-							/>
-							<Stack.Screen
-								name="forgot-password"
-								options={
-									{
-										presentation: "modal",
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										gestureEnabled: true,
-									} as any
-								}
-							/>
-							<Stack.Screen
-								name="reset-password"
-								options={
-									{
-										headerShown: true,
-										headerProps: { showBackButton: false },
-										gestureEnabled: false,
-									} as any
-								}
-							/>
-							{/* Where a sign-up confirmation link opened on the web lands.
+								{/* Auth pages - header with back button */}
+								<Stack.Screen
+									name="sign-up"
+									options={
+										{
+											presentation: "modal",
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											gestureEnabled: true,
+										} as any
+									}
+								/>
+								<Stack.Screen
+									name="sign-in"
+									options={
+										{
+											presentation: "modal",
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											gestureEnabled: true,
+										} as any
+									}
+								/>
+								<Stack.Screen
+									name="forgot-password"
+									options={
+										{
+											presentation: "modal",
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											gestureEnabled: true,
+										} as any
+									}
+								/>
+								<Stack.Screen
+									name="reset-password"
+									options={
+										{
+											headerShown: true,
+											headerProps: { showBackButton: false },
+											gestureEnabled: false,
+										} as any
+									}
+								/>
+								{/* Where a sign-up confirmation link opened on the web lands.
 							    Like reset-password, its only way out is its button. */}
-							<Stack.Screen
-								name="email-confirmed"
-								options={
-									{
-										headerShown: true,
-										headerProps: { showBackButton: false },
-										gestureEnabled: false,
-									} as any
-								}
-							/>
-							<Stack.Screen
-								name="change-password"
-								options={
-									{
-										presentation: "modal",
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										gestureEnabled: true,
-									} as any
-								}
-							/>
+								<Stack.Screen
+									name="email-confirmed"
+									options={
+										{
+											headerShown: true,
+											headerProps: { showBackButton: false },
+											gestureEnabled: false,
+										} as any
+									}
+								/>
+								<Stack.Screen
+									name="change-password"
+									options={
+										{
+											presentation: "modal",
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											gestureEnabled: true,
+										} as any
+									}
+								/>
 
-							<Stack.Screen
-								name="delete-account"
-								options={
-									{
-										presentation: "modal",
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										gestureEnabled: true,
-									} as any
-								}
-							/>
+								<Stack.Screen
+									name="delete-account"
+									options={
+										{
+											presentation: "modal",
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											gestureEnabled: true,
+										} as any
+									}
+								/>
 
-							{/* Public info pages — reachable signed in or out, and linked from
+								{/* Public info pages — reachable signed in or out, and linked from
 							    App Store Connect, so the auth router leaves them alone
 							    (PUBLIC_ROUTES in context/supabase-provider.tsx). */}
-							<Stack.Screen
-								name="privacy"
-								options={
-									{
-										presentation: "modal",
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										gestureEnabled: true,
-									} as any
-								}
-							/>
-							<Stack.Screen
-								name="support"
-								options={
-									{
-										presentation: "modal",
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										gestureEnabled: true,
-									} as any
-								}
-							/>
+								<Stack.Screen
+									name="privacy"
+									options={
+										{
+											presentation: "modal",
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											gestureEnabled: true,
+										} as any
+									}
+								/>
+								<Stack.Screen
+									name="support"
+									options={
+										{
+											presentation: "modal",
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											gestureEnabled: true,
+										} as any
+									}
+								/>
 
-							{/* Protected routes - header; the shell paints its own `bg` so the content stays transparent */}
-							<Stack.Screen
-								name="(protected)"
-								options={
-									{
-										headerShown: true,
-										headerProps: { showBackButton: true },
-										contentStyle: { backgroundColor: "transparent" },
-									} as any
-								}
-							/>
-						</Stack>
+								{/* Protected routes - header; the shell paints its own `bg` so the content stays transparent */}
+								<Stack.Screen
+									name="(protected)"
+									options={
+										{
+											headerShown: true,
+											headerProps: { showBackButton: true },
+											contentStyle: { backgroundColor: "transparent" },
+										} as any
+									}
+								/>
+							</Stack>
+						</NotificationsProvider>
 					</DrawerProvider>
 				</AuthProvider>
 			</NavThemeProvider>

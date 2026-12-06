@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, Keyboard, View } from "react-native";
+import { AccessibilityInfo, Keyboard, type ScrollView, View } from "react-native";
+import { useFocusEffect } from "expo-router";
 
 import { ConfirmDelete } from "@/components/decision-queue/confirm-delete/confirm-delete";
 import {
@@ -34,6 +35,7 @@ import { Character } from "@/components/ui/reusables/character/character";
 import { Caption, Display, Eyebrow } from "@/components/ui/reusables/headline/headline";
 import { Tile } from "@/components/ui/reusables/tile/tile";
 import { useDrawer } from "@/context/drawer-provider";
+import { useNotifications } from "@/context/notifications-provider";
 import { useOptionLists } from "@/context/option-lists-provider";
 import { useUserContext } from "@/context/user-context-provider";
 import { useDecisionDrafts } from "@/hooks/decision-queue/useDecisionDrafts";
@@ -41,6 +43,7 @@ import { useDecisionManagement } from "@/hooks/decision-queue/useDecisionManagem
 import { useDecisionsData, type UIDecision } from "@/hooks/decision-queue/useDecisionsData";
 import { useDecisionVoting } from "@/hooks/decision-queue/useDecisionVoting";
 import { useQueuePresence } from "@/hooks/decision-queue/useQueuePresence";
+import { useReducedMotion } from "@/hooks/useReducedMotion";
 import type { DecisionOption } from "@/data/mockData";
 import {
 	draftSummary,
@@ -61,6 +64,7 @@ import {
 	type BucketCounts,
 	type QueueFilter,
 } from "@/lib/queue-filter";
+import { setDecisionsOnScreen } from "@/lib/notifications";
 import { PARTNER_INTRO, WELCOME_DECISION } from "@/lib/welcomeDecisionContent";
 
 /**
@@ -131,6 +135,19 @@ function emptyFilterCopy(
 			};
 	}
 }
+
+/**
+ * A tapped notification names a decision the queue may not have yet (the
+ * realtime insert can land a beat after the tap). It waits this long for it,
+ * then lets go.
+ */
+const PENDING_TARGET_GRACE_MS = 4000;
+
+/** Lets the filter's re-entry settle before the card is measured. */
+const REVEAL_DELAY_MS = 350;
+
+/** Air above a revealed card, so it does not sit flush on the bar. */
+const REVEAL_MARGIN = 12;
 
 /** The blank create/edit form — reset to this in several places, so it is one constant. */
 const EMPTY_FORM: CreateDecisionFormData = EMPTY_DECISION_FORM;
@@ -260,6 +277,8 @@ export default function Home() {
 		drawerType,
 	} = useDrawer();
 	const { userContext } = useUserContext();
+	const { noteFirstAction, pendingDecisionId, clearPendingDecision } = useNotifications();
+	const reducedMotion = useReducedMotion();
 
 	// Data loading and subscriptions
 	const { decisions, setDecisions, pollVotes, setPollVotes, loading, error, setError } =
@@ -439,9 +458,21 @@ export default function Home() {
 				if (draftId) void removeDraft(draftId);
 				hideDrawer();
 				handleCancelEdit();
+				// The first create is when the notification pre-prompt is
+				// offered (it waits for this sheet to close).
+				noteFirstAction(userContext?.partnerName);
 			}
 		}
-	}, [editingDecisionId, formData, draftId, removeDraft, hideDrawer, handleCancelEdit]);
+	}, [
+		editingDecisionId,
+		formData,
+		draftId,
+		removeDraft,
+		hideDrawer,
+		handleCancelEdit,
+		noteFirstAction,
+		userContext?.partnerName,
+	]);
 
 	/**
 	 * The form stays mounted under the save-draft prompt, only hidden, so
@@ -639,14 +670,16 @@ export default function Home() {
 	 */
 	const handleDecide = useCallback(
 		(decision: UIDecision) => {
+			// A vote, like a create, is when the notification pre-prompt is offered.
+			const offerPrompt = () => noteFirstAction(userContext?.partnerName);
 			if (decision.type === "poll") {
-				void handlePollVote(decision.id);
+				void Promise.resolve(handlePollVote(decision.id)).then(offerPrompt);
 				return;
 			}
 			const selected = (decision.options ?? []).find((option) => option.selected);
-			if (selected) void handleVote(decision.id, selected.id);
+			if (selected) void Promise.resolve(handleVote(decision.id, selected.id)).then(offerPrompt);
 		},
-		[handlePollVote, handleVote],
+		[handlePollVote, handleVote, noteFirstAction, userContext?.partnerName],
 	);
 
 	/**
@@ -772,6 +805,82 @@ export default function Home() {
 		openCreateSheet({ ...EMPTY_FORM, title });
 	}, [query, cancelSearch, openCreateSheet]);
 
+	/* ---------------------------------------------------------------------- */
+	/* notifications                                                           */
+	/* ---------------------------------------------------------------------- */
+
+	const scrollRef = useRef<ScrollView>(null);
+	const contentRef = useRef<View>(null);
+	const cardNodes = useRef(new Map<string, View>());
+	/** The card a tapped notification opened, waiting to be scrolled to. */
+	const [revealId, setRevealId] = useState<string | null>(null);
+
+	/** One stable ref callback per card, so a re-render does not re-attach them all. */
+	const cardRefs = useRef(new Map<string, (node: View | null) => void>());
+	const cardRef = useCallback((id: string) => {
+		let callback = cardRefs.current.get(id);
+		if (!callback) {
+			callback = (node: View | null) => {
+				if (node) cardNodes.current.set(id, node);
+				else cardNodes.current.delete(id);
+			};
+			cardRefs.current.set(id, callback);
+		}
+		return callback;
+	}, []);
+
+	// A tapped notification: show everything, open that card, scroll to it.
+	useEffect(() => {
+		if (!pendingDecisionId || loading) return;
+		if (!decisions.some((decision) => decision.id === pendingDecisionId)) {
+			const timer = setTimeout(clearPendingDecision, PENDING_TARGET_GRACE_MS);
+			return () => clearTimeout(timer);
+		}
+		const target = pendingDecisionId;
+		clearPendingDecision();
+		setFilter("all");
+		setQuery("");
+		setSearchOpen(false);
+		setDecisions((prev) =>
+			prev.map((decision) => (decision.id === target ? { ...decision, expanded: true } : decision)),
+		);
+		setRevealId(target);
+	}, [pendingDecisionId, loading, decisions, clearPendingDecision, setDecisions]);
+
+	useEffect(() => {
+		if (!revealId) return;
+		const timer = setTimeout(() => {
+			setRevealId(null);
+			const card = cardNodes.current.get(revealId);
+			const content = contentRef.current;
+			if (!card || !content) return;
+			card.measureLayout(
+				content,
+				(_x, y) =>
+					scrollRef.current?.scrollTo({ y: Math.max(0, y - REVEAL_MARGIN), animated: !reducedMotion }),
+				() => {},
+			);
+		}, REVEAL_DELAY_MS);
+		return () => clearTimeout(timer);
+	}, [revealId, reducedMotion]);
+
+	// While the queue is focused, its open cards are "on screen": a push about
+	// one of them arrives without a banner (lib/notifications).
+	const expandedKey = useMemo(
+		() =>
+			decisions
+				.filter((decision) => decision.expanded)
+				.map((decision) => decision.id)
+				.join(","),
+		[decisions],
+	);
+	useFocusEffect(
+		useCallback(() => {
+			setDecisionsOnScreen(expandedKey ? expandedKey.split(",") : []);
+			return () => setDecisionsOnScreen([]);
+		}, [expandedKey]),
+	);
+
 	const filtering = filter !== "all" || query.trim() !== "";
 	const nothingMatches = filtering && shown.size === 0 && exiting.size === 0;
 
@@ -787,110 +896,115 @@ export default function Home() {
 
 	return (
 		<View className="flex-1">
-			<ContentLayout scrollable={true} footerInset={FIXED_FOOTER_HEIGHT}>
-				{error ? <ErrorStrip testID="decision-queue-error" message={error} /> : null}
+			<ContentLayout scrollable={true} footerInset={FIXED_FOOTER_HEIGHT} scrollRef={scrollRef}>
+				{/* The origin a card is measured from when a notification opens it. */}
+				<View ref={contentRef} collapsable={false}>
+					{error ? <ErrorStrip testID="decision-queue-error" message={error} /> : null}
 
-				<View className="mb-6">
-					<View className="flex-row items-center justify-between">
-						<Eyebrow>Decision Queue</Eyebrow>
-						<CollapseAllButton allCollapsed={allCollapsed} onPress={handleToggleAll} />
+					<View className="mb-6">
+						<View className="flex-row items-center justify-between">
+							<Eyebrow>Decision Queue</Eyebrow>
+							<CollapseAllButton allCollapsed={allCollapsed} onPress={handleToggleAll} />
+						</View>
+
+						<Display className="mt-2">
+							What are we <Display.Strong>deciding today?</Display.Strong>
+						</Display>
+
+						{userContext && decisions.length > 0 ? (
+							<QueueFilterBar
+								counts={counts}
+								filter={filter}
+								onFilterChange={handleFilterChange}
+								you={userContext.userName}
+								partner={userContext.partnerName}
+								query={query}
+								onQueryChange={setQuery}
+								searchOpen={searchOpen}
+								onOpenSearch={() => setSearchOpen(true)}
+								onCloseSearch={closeSearch}
+								onCancelSearch={cancelSearch}
+							/>
+						) : userContext ? (
+							<DuoRow decisions={decisions} you={userContext.userName} partner={userContext.partnerName} />
+						) : null}
 					</View>
 
-					<Display className="mt-2">
-						What are we <Display.Strong>deciding today?</Display.Strong>
-					</Display>
-
-					{userContext && decisions.length > 0 ? (
-						<QueueFilterBar
-							counts={counts}
-							filter={filter}
-							onFilterChange={handleFilterChange}
-							you={userContext.userName}
-							partner={userContext.partnerName}
-							query={query}
-							onQueryChange={setQuery}
-							searchOpen={searchOpen}
-							onOpenSearch={() => setSearchOpen(true)}
-							onCloseSearch={closeSearch}
-							onCancelSearch={cancelSearch}
-						/>
-					) : userContext ? (
-						<DuoRow decisions={decisions} you={userContext.userName} partner={userContext.partnerName} />
-					) : null}
-				</View>
-
-				{/* The author's own drafts. They are nobody's turn, so a status chip
+					{/* The author's own drafts. They are nobody's turn, so a status chip
 				    or a search hides them; "all" brings them back. */}
-				{filtering ? null : (
-					<DraftsSection
-						drafts={draftItems}
-						leavingIds={leavingDrafts}
-						onOpen={openDraft}
-						onDiscard={confirmDiscardDraft}
-						onLeft={finishDiscardingDraft}
-					/>
-				)}
+					{filtering ? null : (
+						<DraftsSection
+							drafts={draftItems}
+							leavingIds={leavingDrafts}
+							onOpen={openDraft}
+							onDiscard={confirmDiscardDraft}
+							onLeft={finishDiscardingDraft}
+						/>
+					)}
 
-				{/* Partner intro: second user who just joined, has partner and decisions */}
-				{decisions.length > 0 && userContext?.partnerId && seenPartnerIntro === false && (
-					<IntroCard content={PARTNER_INTRO} onDismiss={handleDismissPartnerIntro} />
-				)}
+					{/* Partner intro: second user who just joined, has partner and decisions */}
+					{decisions.length > 0 && userContext?.partnerId && seenPartnerIntro === false && (
+						<IntroCard content={PARTNER_INTRO} onDismiss={handleDismissPartnerIntro} />
+					)}
 
-				{/* Welcome: first-time user with an empty queue */}
-				{decisions.length === 0 && seenWelcomeDecision === false && userContext && (
-					<IntroCard content={WELCOME_DECISION} onDismiss={handleDismissWelcome} />
-				)}
+					{/* Welcome: first-time user with an empty queue */}
+					{decisions.length === 0 && seenWelcomeDecision === false && userContext && (
+						<IntroCard content={WELCOME_DECISION} onDismiss={handleDismissWelcome} />
+					)}
 
-				{/* The empty queue itself — shown whatever the welcome flag says. */}
-				{decisions.length === 0 && <EmptyQueue onCreate={showCreateDecisionDrawer} />}
+					{/* The empty queue itself — shown whatever the welcome flag says. */}
+					{decisions.length === 0 && <EmptyQueue onCreate={showCreateDecisionDrawer} />}
 
-				{nothingMatches ? (
-					<NoMatches
-						query={query.trim()}
-						copy={emptyFilterCopy(filter, counts, userContext?.partnerName ?? null)}
-						onShowAll={() => handleFilterChange("all")}
-						onCreate={createFromQuery}
-					/>
-				) : null}
+					{nothingMatches ? (
+						<NoMatches
+							query={query.trim()}
+							copy={emptyFilterCopy(filter, counts, userContext?.partnerName ?? null)}
+							onShowAll={() => handleFilterChange("all")}
+							onCreate={createFromQuery}
+						/>
+					) : null}
 
-				<ResponsiveCardList>
-					{rendered.map(({ decision, card }, index) => {
-						if (!userContext) return null;
-						const filteredOut = exiting.has(decision.id);
+					<ResponsiveCardList>
+						{rendered.map(({ decision, card }, index) => {
+							if (!userContext) return null;
+							const filteredOut = exiting.has(decision.id);
 
-						return (
-							<StaggerIn key={decision.id} index={Math.min(index, STAGGER_CAP)}>
-								{/* Out of the filter: the same fade-and-settle an
+							return (
+								<StaggerIn key={decision.id} index={Math.min(index, STAGGER_CAP)}>
+									<View ref={cardRef(decision.id)} collapsable={false}>
+										{/* Out of the filter: the same fade-and-settle an
 								    archive gets, then it stops rendering. */}
-								<LeaveOut leaving={filteredOut} onLeft={() => finishExit(decision.id)}>
-									<LeaveOut
-										testID={`decision-leave-${decision.id}`}
-										leaving={leaving[decision.id] !== undefined}
-										onLeft={() => finishLeaving(decision.id)}
-									>
-										<DecisionCard
-											{...card}
-											expanded={decision.expanded}
-											editing={editingCardId === decision.id}
-											submitting={voting === decision.id}
-											// The hooks keep one error for the screen, not one per
-											// decision, so the strip above the list is where it shows.
-											error={null}
-											onToggle={() => handleToggleDecision(decision.id)}
-											onOptionSelect={(optionId: string) => selectOption(decision.id, optionId)}
-											onDecide={() => handleDecide(decision)}
-											onEdit={() => setEditingCardId(decision.id)}
-											onCancelEdit={() => setEditingCardId(null)}
-											onSaveEdit={(draft) => handleSaveEdit(decision, draft)}
-											onDelete={() => confirmDelete(decision)}
-											onArchive={() => startLeaving(decision.id, "archive")}
-										/>
-									</LeaveOut>
-								</LeaveOut>
-							</StaggerIn>
-						);
-					})}
-				</ResponsiveCardList>
+										<LeaveOut leaving={filteredOut} onLeft={() => finishExit(decision.id)}>
+											<LeaveOut
+												testID={`decision-leave-${decision.id}`}
+												leaving={leaving[decision.id] !== undefined}
+												onLeft={() => finishLeaving(decision.id)}
+											>
+												<DecisionCard
+													{...card}
+													expanded={decision.expanded}
+													editing={editingCardId === decision.id}
+													submitting={voting === decision.id}
+													// The hooks keep one error for the screen, not one per
+													// decision, so the strip above the list is where it shows.
+													error={null}
+													onToggle={() => handleToggleDecision(decision.id)}
+													onOptionSelect={(optionId: string) => selectOption(decision.id, optionId)}
+													onDecide={() => handleDecide(decision)}
+													onEdit={() => setEditingCardId(decision.id)}
+													onCancelEdit={() => setEditingCardId(null)}
+													onSaveEdit={(draft) => handleSaveEdit(decision, draft)}
+													onDelete={() => confirmDelete(decision)}
+													onArchive={() => startLeaving(decision.id, "archive")}
+												/>
+											</LeaveOut>
+										</LeaveOut>
+									</View>
+								</StaggerIn>
+							);
+						})}
+					</ResponsiveCardList>
+				</View>
 			</ContentLayout>
 
 			<FixedFooter background="transparent">

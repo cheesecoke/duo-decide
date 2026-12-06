@@ -181,6 +181,8 @@ jest.mock("react-native", () => {
 		// OptionText opens a pasted link with it (reusables/option-text).
 		Linking: {
 			openURL: jest.fn(() => Promise.resolve(true)),
+			// lib/notifications' "Open Settings", for a denied permission.
+			openSettings: jest.fn(() => Promise.resolve()),
 		},
 		// NativeWind's runtime reads the colour scheme when `vars()` is first
 		// called (theme/PersonPairProvider).
@@ -246,6 +248,9 @@ jest.mock("expo-router", () => ({
 	})),
 	useSegments: jest.fn(() => []),
 	usePathname: jest.fn(() => "/"),
+	// The queue reports its open cards while focused (lib/notifications). No
+	// navigator under jest, so focus never happens.
+	useFocusEffect: jest.fn(),
 	SplashScreen: {
 		preventAutoHideAsync: jest.fn(() => Promise.resolve()),
 		hideAsync: jest.fn(() => Promise.resolve()),
@@ -285,6 +290,37 @@ jest.mock("expo-updates", () => ({
 	isEnabled: false,
 	checkForUpdateAsync: jest.fn(() => Promise.resolve({ isAvailable: false })),
 	fetchUpdateAsync: jest.fn(() => Promise.resolve({ isNew: false })),
+}));
+
+// expo-notifications is a native module (lib/notifications.ts requires it
+// lazily on iOS, which is what this mock reports). iOS has never asked, no
+// token, no responses: a test that needs more sets its own return values.
+jest.mock("expo-notifications", () => ({
+	__esModule: true,
+	getPermissionsAsync: jest.fn(() =>
+		Promise.resolve({ granted: false, status: "undetermined", ios: { status: 0 } }),
+	),
+	requestPermissionsAsync: jest.fn(() =>
+		Promise.resolve({ granted: false, status: "denied", ios: { status: 1 } }),
+	),
+	getExpoPushTokenAsync: jest.fn(() =>
+		Promise.resolve({ type: "expo", data: "ExponentPushToken[test]" }),
+	),
+	setNotificationHandler: jest.fn(),
+	addNotificationResponseReceivedListener: jest.fn(() => ({ remove: jest.fn() })),
+	addPushTokenListener: jest.fn(() => ({ remove: jest.fn() })),
+	getLastNotificationResponseAsync: jest.fn(() => Promise.resolve(null)),
+	clearLastNotificationResponseAsync: jest.fn(() => Promise.resolve()),
+}));
+
+// expo-constants reads the native manifest at import. The two fields
+// lib/notifications reads: the EAS project and the phone's name.
+jest.mock("expo-constants", () => ({
+	__esModule: true,
+	default: {
+		expoConfig: { extra: { eas: { projectId: "test-project-id" } } },
+		deviceName: "Test iPhone",
+	},
 }));
 
 // @sentry/react-native is a native module. Every entry point the app uses is a

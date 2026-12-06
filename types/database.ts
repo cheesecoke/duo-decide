@@ -444,6 +444,13 @@ export type Database = {
 					couple_id: string | null;
 					created_at: string | null;
 					updated_at: string | null;
+					/**
+					 * Migration 030. The four push events; a missing key means on.
+					 * Optional because a database without 030 has no such column.
+					 */
+					notification_preferences?: Json;
+					/** Migration 030. When the push pre-prompt was answered. */
+					notification_prompt_seen_at?: string | null;
 				};
 				Insert: {
 					id: string;
@@ -453,6 +460,8 @@ export type Database = {
 					couple_id?: string | null;
 					created_at?: string | null;
 					updated_at?: string | null;
+					notification_preferences?: Json;
+					notification_prompt_seen_at?: string | null;
 				};
 				Update: {
 					id?: string;
@@ -462,6 +471,8 @@ export type Database = {
 					couple_id?: string | null;
 					created_at?: string | null;
 					updated_at?: string | null;
+					notification_preferences?: Json;
+					notification_prompt_seen_at?: string | null;
 				};
 				Relationships: [
 					{
@@ -469,6 +480,45 @@ export type Database = {
 						columns: ["couple_id"];
 						isOneToOne: false;
 						referencedRelation: "couples";
+						referencedColumns: ["id"];
+					},
+				];
+			};
+			/** Migration 029: one row per device that can receive Duo's pushes. */
+			push_tokens: {
+				Row: {
+					id: string;
+					user_id: string;
+					expo_token: string;
+					platform: string;
+					device_label: string | null;
+					last_seen_at: string | null;
+					created_at: string | null;
+				};
+				Insert: {
+					id?: string;
+					user_id: string;
+					expo_token: string;
+					platform?: string;
+					device_label?: string | null;
+					last_seen_at?: string | null;
+					created_at?: string | null;
+				};
+				Update: {
+					id?: string;
+					user_id?: string;
+					expo_token?: string;
+					platform?: string;
+					device_label?: string | null;
+					last_seen_at?: string | null;
+					created_at?: string | null;
+				};
+				Relationships: [
+					{
+						foreignKeyName: "push_tokens_user_id_fkey";
+						columns: ["user_id"];
+						isOneToOne: false;
+						referencedRelation: "profiles";
 						referencedColumns: ["id"];
 					},
 				];
@@ -542,6 +592,12 @@ export type Database = {
 			delete_my_account: {
 				Args: Record<PropertyKey, never>;
 				Returns: undefined;
+			};
+			/** Migration 029. SECURITY DEFINER: upserts the token for auth.uid(). */
+			register_push_token: {
+				Args: { p_token: string; p_label?: string | null };
+				/** The push_tokens row id. */
+				Returns: string;
 			};
 			cleanup_orphaned_decisions: {
 				Args: { p_user_id?: string };
