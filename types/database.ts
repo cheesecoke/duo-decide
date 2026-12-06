@@ -595,8 +595,9 @@ export type Database = {
 			};
 			/** Migration 029. SECURITY DEFINER: upserts the token for auth.uid(). */
 			register_push_token: {
-				Args: { p_token: string; p_label: string };
-				Returns: undefined;
+				Args: { p_token: string; p_label?: string | null };
+				/** The push_tokens row id. */
+				Returns: string;
 			};
 			cleanup_orphaned_decisions: {
 				Args: { p_user_id?: string };
