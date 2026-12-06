@@ -37,6 +37,8 @@ export type ResponsibilityCardInsert = Tables["responsibility_cards"]["Insert"];
 export type ResponsibilityCardUpdate = Tables["responsibility_cards"]["Update"];
 export type CardCompletion = Tables["responsibility_card_completions"]["Row"];
 
+export type DecisionDraftRow = Tables["decision_drafts"]["Row"];
+
 // Extended types for frontend use (combining related data)
 export interface DecisionWithOptions extends Decision {
 	options: DecisionOption[];

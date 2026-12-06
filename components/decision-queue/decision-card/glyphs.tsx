@@ -69,6 +69,12 @@ export const CheckGlyph = stroke(["M5 12.5 9.5 17 19 7"], "glyph-check");
  */
 export { TrashGlyph } from "@/components/ui/reusables/card-menu/card-menu";
 
+/** Drafts: "only you can see this". A padlock, body and shackle. */
+export const LockGlyph = stroke(
+	["M6.5 11h11v8.5h-11z", "M8.75 11V8.25a3.25 3.25 0 0 1 6.5 0V11"],
+	"glyph-lock",
+);
+
 export const PlusGlyph = stroke(["M12 5.5v13", "M5.5 12h13"], "glyph-plus");
 
 /**

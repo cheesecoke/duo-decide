@@ -93,6 +93,7 @@ function Harness({
 	onCancel?: () => void;
 	isEditing?: boolean;
 	isSubmitting?: boolean;
+	onPendingCustomOptions?: (rows: CreateDecisionFormData["customOptions"] | null) => void;
 }) {
 	const [formData, setFormData] = React.useState<CreateDecisionFormData>({
 		...EMPTY_FORM,
@@ -111,6 +112,7 @@ function Harness({
 			isEditing={props.isEditing ?? false}
 			isSubmitting={props.isSubmitting ?? false}
 			optionLists={optionLists}
+			onPendingCustomOptions={props.onPendingCustomOptions}
 		/>
 	);
 }
@@ -651,5 +653,28 @@ describe("CreateDecisionForm — the footer", () => {
 		await user().press(screen.getByLabelText("Cancel"));
 
 		expect(onCancel).toHaveBeenCalledTimes(1);
+	});
+});
+
+/**
+ * Drafts: a custom-option row being typed lives only in this form until a
+ * confirm or blur. The screen reads it through `onPendingCustomOptions` so a
+ * draft saved mid-row keeps the row (a phone's close circle does not blur).
+ */
+describe("CreateDecisionForm — rows still being typed", () => {
+	it("reports the filled rows while editing, and null once they are committed", async () => {
+		const onPendingCustomOptions = jest.fn();
+		render(<Harness onPendingCustomOptions={onPendingCustomOptions} />);
+
+		await user().press(screen.getByLabelText("Add Custom Option"));
+		expect(onPendingCustomOptions).toHaveBeenLastCalledWith([]);
+
+		await user().type(screen.getByLabelText("Custom option 1"), "Tacos", { skipBlur: true });
+		expect(onPendingCustomOptions).toHaveBeenLastCalledWith([
+			expect.objectContaining({ title: "Tacos" }),
+		]);
+
+		await user().press(screen.getByLabelText("Confirm options"));
+		expect(onPendingCustomOptions).toHaveBeenLastCalledWith(null);
 	});
 });
