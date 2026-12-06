@@ -48,6 +48,8 @@ function useDecisionDrafts(userId: string | null | undefined, onError: (error: s
 	useEffect(() => {
 		if (!userId) return;
 		let cancelled = false;
+		// A different user (sign-out, sign-in) never sees the last one's list.
+		setDrafts([]);
 		setLoading(true);
 		(async () => {
 			const result = await getMyDrafts(userId);

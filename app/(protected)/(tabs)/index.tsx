@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, View } from "react-native";
+import { AccessibilityInfo, Keyboard, View } from "react-native";
 
 import { ConfirmDelete } from "@/components/decision-queue/confirm-delete/confirm-delete";
 import {
@@ -374,6 +374,9 @@ export default function Home() {
 			handleCancelEdit();
 			return;
 		}
+		// The field that had focus is about to be hidden under the prompt;
+		// on a phone its keyboard would otherwise stay up over the buttons.
+		Keyboard.dismiss();
 		setDraftError(null);
 		setClosePrompt(true);
 	}, [savingDraft, closePrompt, editingDecisionId, formToKeep, baseline, handleCancelEdit]);
