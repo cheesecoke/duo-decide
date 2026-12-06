@@ -62,9 +62,11 @@ const admin = () =>
 type Admin = ReturnType<typeof admin>;
 
 async function expoPost(url: string, payload: unknown): Promise<Record<string, unknown>> {
+	// No hand-set Accept-Encoding (Expo's curl examples have one): fetch
+	// negotiates compression itself, and a hand-set one can stop it
+	// decompressing the response before res.json() reads it.
 	const headers: Record<string, string> = {
 		Accept: "application/json",
-		"Accept-Encoding": "gzip, deflate",
 		"Content-Type": "application/json",
 	};
 	if (EXPO_ACCESS_TOKEN) headers.Authorization = `Bearer ${EXPO_ACCESS_TOKEN}`;
