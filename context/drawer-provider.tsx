@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, ReactNode, useCallback } from "react";
+import React, { createContext, useContext, useState, ReactNode, useCallback, useRef } from "react";
 
 /**
  * Which drawer is open, so a screen can tell its own drawer from someone
@@ -21,6 +21,16 @@ export type DrawerType =
 
 interface DrawerOptions {
 	type?: DrawerType;
+	/**
+	 * Runs instead of closing when the person asks the sheet to close: the
+	 * close circle, the scrim, Android's back button. The Create Decision sheet
+	 * uses it to offer "Save as draft" before anything typed is thrown away;
+	 * the handler decides whether, and when, to `hideDrawer()`.
+	 *
+	 * Lasts until the next `showDrawer` or `hideDrawer`. Omit it and the sheet
+	 * closes straight away, as every other sheet does.
+	 */
+	onRequestClose?: () => void;
 }
 
 interface DrawerContextType {
@@ -30,7 +40,9 @@ interface DrawerContextType {
 	drawerType: DrawerType;
 	showDrawer: (title: string, content: ReactNode, options?: DrawerOptions) => void;
 	hideDrawer: () => void;
-	updateContent: (content: ReactNode) => void;
+	/** The sheet's own way out: the open sheet's `onRequestClose`, else `hideDrawer`. */
+	requestClose: () => void;
+	updateContent: (content: ReactNode, title?: string) => void;
 }
 
 const DrawerContext = createContext<DrawerContextType | undefined>(undefined);
@@ -40,9 +52,13 @@ export function DrawerProvider({ children }: { children: ReactNode }) {
 	const [title, setTitle] = useState("");
 	const [content, setContent] = useState<ReactNode | null>(null);
 	const [drawerType, setDrawerType] = useState<DrawerType>(null);
+	// A ref, not state: it is read only when a close is asked for, and
+	// swapping it must not re-render the sheet.
+	const closeGuard = useRef<(() => void) | null>(null);
 
 	const showDrawer = useCallback(
 		(drawerTitle: string, drawerContent: ReactNode, options?: DrawerOptions) => {
+			closeGuard.current = options?.onRequestClose ?? null;
 			setTitle(drawerTitle);
 			setContent(drawerContent);
 			setDrawerType(options?.type ?? null);
@@ -51,16 +67,24 @@ export function DrawerProvider({ children }: { children: ReactNode }) {
 		[],
 	);
 
-	const updateContent = useCallback((drawerContent: ReactNode) => {
+	/** New content for the open sheet, and optionally a new title with it. */
+	const updateContent = useCallback((drawerContent: ReactNode, drawerTitle?: string) => {
 		setContent(drawerContent);
+		if (drawerTitle !== undefined) setTitle(drawerTitle);
 	}, []);
 
 	const hideDrawer = useCallback(() => {
+		closeGuard.current = null;
 		setIsVisible(false);
 		setTitle("");
 		setContent(null);
 		setDrawerType(null);
 	}, []);
+
+	const requestClose = useCallback(() => {
+		if (closeGuard.current) closeGuard.current();
+		else hideDrawer();
+	}, [hideDrawer]);
 
 	return (
 		<DrawerContext.Provider
@@ -71,6 +95,7 @@ export function DrawerProvider({ children }: { children: ReactNode }) {
 				drawerType,
 				showDrawer,
 				hideDrawer,
+				requestClose,
 				updateContent,
 			}}
 		>

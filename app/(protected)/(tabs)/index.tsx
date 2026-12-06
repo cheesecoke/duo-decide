@@ -7,6 +7,7 @@ import {
 	type CreateDecisionFormData,
 } from "@/components/decision-queue/CreateDecisionForm";
 import { DecisionCard } from "@/components/decision-queue/decision-card/decision-card";
+import { DraftsSection } from "@/components/decision-queue/draft-card/draft-card";
 import type { DecisionEditDraft } from "@/components/decision-queue/decision-card/decision-card.model";
 import {
 	toDecisionCardProps,
@@ -17,6 +18,10 @@ import {
 	bucketLabel,
 	QueueFilterBar,
 } from "@/components/decision-queue/queue-filter-bar/queue-filter-bar";
+import {
+	SaveDraftPrompt,
+	saveDraftPromptTitle,
+} from "@/components/decision-queue/save-draft-prompt/save-draft-prompt";
 import { whoLine } from "@/components/decision-queue/who-line";
 import { ContentLayout, ResponsiveCardList } from "@/components/layout";
 import { CollapseAllButton } from "@/components/layout/collapse-all-button";
@@ -31,10 +36,19 @@ import { Tile } from "@/components/ui/reusables/tile/tile";
 import { useDrawer } from "@/context/drawer-provider";
 import { useOptionLists } from "@/context/option-lists-provider";
 import { useUserContext } from "@/context/user-context-provider";
+import { useDecisionDrafts } from "@/hooks/decision-queue/useDecisionDrafts";
 import { useDecisionManagement } from "@/hooks/decision-queue/useDecisionManagement";
 import { useDecisionsData, type UIDecision } from "@/hooks/decision-queue/useDecisionsData";
 import { useDecisionVoting } from "@/hooks/decision-queue/useDecisionVoting";
 import { useQueuePresence } from "@/hooks/decision-queue/useQueuePresence";
+import type { DecisionOption } from "@/data/mockData";
+import {
+	draftSummary,
+	EMPTY_DECISION_FORM,
+	formFromDraft,
+	isFormDirty,
+	savedAgo,
+} from "@/lib/decision-draft-form";
 import {
 	getSeenPartnerIntro,
 	getSeenWelcomeDecision,
@@ -118,16 +132,11 @@ function emptyFilterCopy(
 	}
 }
 
-/** The blank create/edit form — reset to this in three places, so it is one constant. */
-const EMPTY_FORM: CreateDecisionFormData = {
-	title: "",
-	description: "",
-	dueDate: "",
-	decisionType: "vote",
-	selectedOptionListId: "",
-	selectedOptions: [],
-	customOptions: [],
-};
+/** The blank create/edit form — reset to this in several places, so it is one constant. */
+const EMPTY_FORM: CreateDecisionFormData = EMPTY_DECISION_FORM;
+
+/** The create sheet's own title (the save-draft prompt swaps in its own). */
+const CREATE_TITLE = "Create Decision";
 
 /**
  * The empty queue.
@@ -278,6 +287,9 @@ export default function Home() {
 		softDeleteExistingDecision,
 	} = useDecisionManagement(userContext, setDecisions, setError);
 
+	// The signed-in author's private drafts (migration 028).
+	const { drafts, saveDraft, removeDraft } = useDecisionDrafts(userContext?.userId, setError);
+
 	// Onboarding flags (AsyncStorage) - null = not loaded yet
 	const [seenWelcomeDecision, setSeenWelcomeDecisionState] = useState<boolean | null>(null);
 	const [seenPartnerIntro, setSeenPartnerIntroState] = useState<boolean | null>(null);
@@ -299,11 +311,102 @@ export default function Home() {
 	 */
 	const [leaving, setLeaving] = useState<Record<string, "archive" | "delete">>({});
 
+	/* -- drafts -------------------------------------------------------------- */
+
+	/** The draft the open sheet came from, if it was reopened from the queue. */
+	const [draftId, setDraftId] = useState<string | null>(null);
+	/**
+	 * What the open sheet started as: the blank form, or the reopened draft.
+	 * Closing a sheet that still matches it asks nothing.
+	 */
+	const [baseline, setBaseline] = useState<CreateDecisionFormData>(EMPTY_FORM);
+	/** The sheet is showing "Save as a draft?" in place of the form. */
+	const [closePrompt, setClosePrompt] = useState(false);
+	const [savingDraft, setSavingDraft] = useState(false);
+	const [draftError, setDraftError] = useState<string | null>(null);
+	/** Drafts discarded from the queue, fading out before they are deleted. */
+	const [leavingDrafts, setLeavingDrafts] = useState<string[]>([]);
+	/**
+	 * Custom-option rows typed but not yet confirmed. The form holds them
+	 * until a confirm or blur; on a phone, the close circle does not blur.
+	 */
+	const pendingCustomOptions = useRef<DecisionOption[] | null>(null);
+	const handlePendingCustomOptions = useCallback((rows: DecisionOption[] | null) => {
+		pendingCustomOptions.current = rows;
+	}, []);
+
+	/** Closes the create sheet and forgets everything in it. */
 	const handleCancelEdit = useCallback(() => {
 		hideDrawer();
 		setEditingDecisionId(null);
 		setFormData(EMPTY_FORM);
+		setBaseline(EMPTY_FORM);
+		setDraftId(null);
+		setClosePrompt(false);
+		setSavingDraft(false);
+		setDraftError(null);
+		pendingCustomOptions.current = null;
 	}, [hideDrawer]);
+
+	/** The form as a draft would keep it, half-typed custom rows included. */
+	const formToKeep = useCallback(
+		(): CreateDecisionFormData => ({
+			...formData,
+			customOptions: pendingCustomOptions.current ?? formData.customOptions,
+		}),
+		[formData],
+	);
+
+	/**
+	 * Every way out of the create sheet lands here: the close circle, the
+	 * scrim, Android back (through the drawer's `onRequestClose`) and the
+	 * form's own Cancel. Nothing typed is thrown away without asking.
+	 */
+	const requestCloseCreate = useCallback(() => {
+		if (savingDraft) return;
+		// Closing the prompt itself is "Keep editing" — never a discard.
+		if (closePrompt) {
+			setClosePrompt(false);
+			setDraftError(null);
+			return;
+		}
+		if (editingDecisionId || !isFormDirty(formToKeep(), baseline)) {
+			handleCancelEdit();
+			return;
+		}
+		setDraftError(null);
+		setClosePrompt(true);
+	}, [savingDraft, closePrompt, editingDecisionId, formToKeep, baseline, handleCancelEdit]);
+
+	// The drawer keeps the guard it was opened with, so it reads through a ref.
+	const closeGuard = useRef(requestCloseCreate);
+	useEffect(() => {
+		closeGuard.current = requestCloseCreate;
+	});
+	const guardedClose = useCallback(() => closeGuard.current(), []);
+	const createSheetOptions = useMemo(
+		() => ({ type: "createDecision" as const, onRequestClose: guardedClose }),
+		[guardedClose],
+	);
+
+	const handleKeepEditing = useCallback(() => {
+		setClosePrompt(false);
+		setDraftError(null);
+	}, []);
+
+	const handleSaveDraft = useCallback(async () => {
+		setSavingDraft(true);
+		setDraftError(null);
+		const failed = await saveDraft(formToKeep(), draftId);
+		setSavingDraft(false);
+		if (failed) setDraftError(failed);
+		else handleCancelEdit();
+	}, [saveDraft, formToKeep, draftId, handleCancelEdit]);
+
+	const handleDiscardFromPrompt = useCallback(() => {
+		if (draftId) void removeDraft(draftId);
+		handleCancelEdit();
+	}, [draftId, removeDraft, handleCancelEdit]);
 
 	/**
 	 * `useDecisionManagement` returns a fresh `createNewDecision` /
@@ -329,32 +432,137 @@ export default function Home() {
 		} else {
 			const newDecision = await management.current.createNewDecision(formData);
 			if (newDecision) {
+				// Published: the draft it came from has done its job.
+				if (draftId) void removeDraft(draftId);
 				hideDrawer();
 				handleCancelEdit();
 			}
 		}
-	}, [editingDecisionId, formData, hideDrawer, handleCancelEdit]);
+	}, [editingDecisionId, formData, draftId, removeDraft, hideDrawer, handleCancelEdit]);
 
+	/**
+	 * The form stays mounted under the save-draft prompt, only hidden, so
+	 * "Keep editing" returns to exactly the form that was there, including
+	 * state that lives only inside it (a custom-option row mid-edit).
+	 */
 	const renderCreateDecisionContent = useCallback(
 		() => (
-			<CreateDecisionForm
-				formData={formData}
-				onFormDataChange={setFormData}
-				onSubmit={handleCreateOrUpdate}
-				onCancel={handleCancelEdit}
-				isEditing={!!editingDecisionId}
-				isSubmitting={creating}
-				optionLists={optionLists}
-			/>
+			<>
+				<View className={closePrompt ? "hidden" : "flex"}>
+					<CreateDecisionForm
+						formData={formData}
+						onFormDataChange={setFormData}
+						onSubmit={handleCreateOrUpdate}
+						onCancel={guardedClose}
+						isEditing={!!editingDecisionId}
+						isSubmitting={creating}
+						optionLists={optionLists}
+						onPendingCustomOptions={handlePendingCustomOptions}
+					/>
+				</View>
+				{closePrompt ? (
+					<SaveDraftPrompt
+						title={formData.title}
+						existingDraft={draftId !== null}
+						saving={savingDraft}
+						error={draftError}
+						onKeepEditing={handleKeepEditing}
+						onSave={handleSaveDraft}
+						onDiscard={handleDiscardFromPrompt}
+					/>
+				) : null}
+			</>
 		),
-		[formData, handleCreateOrUpdate, handleCancelEdit, editingDecisionId, creating, optionLists],
+		[
+			closePrompt,
+			formData,
+			handleCreateOrUpdate,
+			guardedClose,
+			editingDecisionId,
+			creating,
+			optionLists,
+			handlePendingCustomOptions,
+			draftId,
+			savingDraft,
+			draftError,
+			handleKeepEditing,
+			handleSaveDraft,
+			handleDiscardFromPrompt,
+		],
+	);
+	const createSheetTitle = closePrompt ? saveDraftPromptTitle(draftId !== null) : CREATE_TITLE;
+
+	/** Opens the create sheet on `form`, which is also what "unchanged" means. */
+	const openCreateSheet = useCallback(
+		(form: CreateDecisionFormData, fromDraft: string | null = null) => {
+			setEditingDecisionId(null);
+			setFormData(form);
+			setBaseline(form);
+			setDraftId(fromDraft);
+			setClosePrompt(false);
+			setSavingDraft(false);
+			setDraftError(null);
+			pendingCustomOptions.current = null;
+			// The sheet effect re-pushes the content once the state lands.
+			showDrawer(CREATE_TITLE, renderCreateDecisionContent(), createSheetOptions);
+		},
+		[showDrawer, renderCreateDecisionContent, createSheetOptions],
 	);
 
-	const showCreateDecisionDrawer = useCallback(() => {
-		setEditingDecisionId(null);
-		setFormData(EMPTY_FORM);
-		showDrawer("Create Decision", renderCreateDecisionContent(), { type: "createDecision" });
-	}, [showDrawer, renderCreateDecisionContent]);
+	const showCreateDecisionDrawer = useCallback(() => openCreateSheet(EMPTY_FORM), [openCreateSheet]);
+
+	const optionListIds = useMemo(() => optionLists.map((list) => list.id), [optionLists]);
+
+	const openDraft = useCallback(
+		(id: string) => {
+			const draft = drafts.find((candidate) => candidate.id === id);
+			if (draft) openCreateSheet(formFromDraft(draft.data, optionListIds), id);
+		},
+		[drafts, optionListIds, openCreateSheet],
+	);
+
+	const draftItems = useMemo(
+		() =>
+			drafts.map((draft) => {
+				const form = formFromDraft(draft.data, optionListIds);
+				return {
+					id: draft.id,
+					title: form.title,
+					summary: draftSummary(form),
+					savedLabel: savedAgo(draft.updatedAt),
+				};
+			}),
+		[drafts, optionListIds],
+	);
+
+	/** The queue's trash on a draft: asks, then the card fades and the row goes. */
+	const confirmDiscardDraft = useCallback(
+		(id: string) => {
+			const title = draftItems.find((draft) => draft.id === id)?.title.trim();
+			showDrawer(
+				"Discard this draft?",
+				<ConfirmDelete
+					title={title || "Untitled decision"}
+					message={`${title ? `“${title}”` : "This draft"} will be deleted. Your partner never saw it.`}
+					onCancel={hideDrawer}
+					onConfirm={() => {
+						hideDrawer();
+						setLeavingDrafts((current) => [...current, id]);
+					}}
+				/>,
+				{ type: "confirmDelete" },
+			);
+		},
+		[draftItems, showDrawer, hideDrawer],
+	);
+
+	const finishDiscardingDraft = useCallback(
+		(id: string) => {
+			setLeavingDrafts((current) => current.filter((leavingId) => leavingId !== id));
+			void removeDraft(id);
+		},
+		[removeDraft],
+	);
 
 	// Load onboarding flags from AsyncStorage
 	useEffect(() => {
@@ -388,9 +596,9 @@ export default function Home() {
 	// list to keep correct instead of two.
 	useEffect(() => {
 		if (isDrawerVisible && drawerType === "createDecision") {
-			updateContent(renderCreateDecisionContent());
+			updateContent(renderCreateDecisionContent(), createSheetTitle);
 		}
-	}, [renderCreateDecisionContent, updateContent, isDrawerVisible, drawerType]);
+	}, [renderCreateDecisionContent, createSheetTitle, updateContent, isDrawerVisible, drawerType]);
 
 	// UI state handlers
 	const handleToggleDecision = (decisionId: string) => {
@@ -557,11 +765,9 @@ export default function Home() {
 	const createFromQuery = useCallback(() => {
 		const title = query.trim();
 		cancelSearch();
-		setEditingDecisionId(null);
-		setFormData({ ...EMPTY_FORM, title });
-		// The sheet effect re-pushes the content once `formData` lands.
-		showDrawer("Create Decision", renderCreateDecisionContent(), { type: "createDecision" });
-	}, [query, cancelSearch, showDrawer, renderCreateDecisionContent]);
+		// The search is the baseline: closing straight away asks nothing.
+		openCreateSheet({ ...EMPTY_FORM, title });
+	}, [query, cancelSearch, openCreateSheet]);
 
 	const filtering = filter !== "all" || query.trim() !== "";
 	const nothingMatches = filtering && shown.size === 0 && exiting.size === 0;
@@ -609,6 +815,18 @@ export default function Home() {
 						<DuoRow decisions={decisions} you={userContext.userName} partner={userContext.partnerName} />
 					) : null}
 				</View>
+
+				{/* The author's own drafts. They are nobody's turn, so a status chip
+				    or a search hides them; "all" brings them back. */}
+				{filtering ? null : (
+					<DraftsSection
+						drafts={draftItems}
+						leavingIds={leavingDrafts}
+						onOpen={openDraft}
+						onDiscard={confirmDiscardDraft}
+						onLeft={finishDiscardingDraft}
+					/>
+				)}
 
 				{/* Partner intro: second user who just joined, has partner and decisions */}
 				{decisions.length > 0 && userContext?.partnerId && seenPartnerIntro === false && (

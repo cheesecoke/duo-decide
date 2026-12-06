@@ -18,7 +18,7 @@ const TAB_BAR_MAX_WIDTH = 786;
 
 export default function TabsLayout() {
 	const insets = useSafeAreaInsets();
-	const { isVisible, title, content, hideDrawer } = useDrawer();
+	const { isVisible, title, content, requestClose } = useDrawer();
 
 	return (
 		<View style={{ flex: 1 }}>
@@ -63,7 +63,9 @@ export default function TabsLayout() {
 					/>
 				))}
 			</Tabs>
-			<BottomDrawer visible={isVisible} onClose={hideDrawer} title={title}>
+			{/* `requestClose`, not `hideDrawer`: a sheet may ask before it goes
+			    (Create Decision's "Save as draft?"). Every other sheet just closes. */}
+			<BottomDrawer visible={isVisible} onClose={requestClose} title={title}>
 				{content}
 			</BottomDrawer>
 		</View>

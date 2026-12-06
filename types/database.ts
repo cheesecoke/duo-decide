@@ -57,6 +57,38 @@ export type Database = {
 					},
 				];
 			};
+			decision_drafts: {
+				Row: {
+					id: string;
+					user_id: string;
+					data: Json;
+					created_at: string;
+					updated_at: string;
+				};
+				Insert: {
+					id?: string;
+					user_id?: string;
+					data: Json;
+					created_at?: string;
+					updated_at?: string;
+				};
+				Update: {
+					id?: string;
+					user_id?: string;
+					data?: Json;
+					created_at?: string;
+					updated_at?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: "decision_drafts_user_id_fkey";
+						columns: ["user_id"];
+						isOneToOne: false;
+						referencedRelation: "profiles";
+						referencedColumns: ["id"];
+					},
+				];
+			};
 			decision_options: {
 				Row: {
 					id: string;

@@ -27,6 +27,7 @@ import { optionShortfall } from "@/lib/decision-rules";
 import {
 	CUSTOM_OPTIONS_INITIAL,
 	customOptionsReducer,
+	filledOnly,
 	type CustomOptionsAction,
 } from "./custom-options.reducer";
 
@@ -68,6 +69,14 @@ interface Props {
 	isEditing: boolean;
 	isSubmitting: boolean;
 	optionLists: OptionListWithItems[];
+	/**
+	 * The custom-option rows being typed but not yet confirmed (filled ones
+	 * only), or `null` outside edit mode. They live only in this form until a
+	 * confirm or blur writes them back, so the screen reads them through this
+	 * when it saves a draft — closing the sheet mid-row on a phone (no blur)
+	 * would otherwise drop the row being typed.
+	 */
+	onPendingCustomOptions?: (rows: DecisionOption[] | null) => void;
 }
 
 /** The mock orders the segments Vote | Poll (`createSheet()`, :829-831). */
@@ -172,6 +181,7 @@ export function CreateDecisionForm({
 	isEditing,
 	isSubmitting,
 	optionLists,
+	onPendingCustomOptions,
 }: Props) {
 	const [customOptions, setCustomOptions] = React.useState(CUSTOM_OPTIONS_INITIAL);
 
@@ -188,6 +198,7 @@ export function CreateDecisionForm({
 	const runCustomOptions = (action: CustomOptionsAction) => {
 		const next = customOptionsReducer(customOptions, action);
 		setCustomOptions(next);
+		onPendingCustomOptions?.(next.mode === "editing" ? filledOnly(next.draft) : null);
 		if (next.committed !== null) {
 			onFormDataChange({ ...formData, customOptions: next.committed });
 		}

@@ -52,6 +52,7 @@ const mockHooks = {
 const mockDrawer = {
 	showDrawer: jest.fn(),
 	hideDrawer: jest.fn(),
+	requestClose: jest.fn(),
 	updateContent: jest.fn(),
 	isVisible: false,
 	drawerType: null as string | null,
@@ -129,6 +130,16 @@ jest.mock("@/context/option-lists-provider", () => ({
 	useOptionLists: () => mockOptionLists,
 }));
 
+// Drafts (migration 028): the hook's list and its two writes, controlled here.
+const mockDrafts = {
+	drafts: [] as { id: string; data: unknown; updatedAt: string }[],
+	saveDraft: jest.fn(),
+	removeDraft: jest.fn(),
+};
+jest.mock("@/hooks/decision-queue/useDecisionDrafts", () => ({
+	useDecisionDrafts: () => mockDrafts,
+}));
+
 // The onboarding flags are AsyncStorage reads; "already seen" is the state
 // every test but the welcome ones wants.
 const mockOnboarding = { welcome: true, partnerIntro: true };
@@ -197,6 +208,9 @@ beforeEach(() => {
 	mockDrawer.drawerType = null;
 	mockOnboarding.welcome = true;
 	mockOnboarding.partnerIntro = true;
+	mockDrafts.drafts = [];
+	mockDrafts.saveDraft.mockReset().mockResolvedValue(null);
+	mockDrafts.removeDraft.mockReset().mockResolvedValue(undefined);
 });
 
 /* ------------------------------------------------------------------ tests - */
@@ -275,9 +289,11 @@ describe("the empty queue — the hole in inventory §1.10 item 4", () => {
 
 		await userEvent.press(screen.getByLabelText(/Nothing in the queue yet/));
 
-		expect(mockDrawer.showDrawer).toHaveBeenCalledWith("Create Decision", expect.anything(), {
-			type: "createDecision",
-		});
+		expect(mockDrawer.showDrawer).toHaveBeenCalledWith(
+			"Create Decision",
+			expect.anything(),
+			expect.objectContaining({ type: "createDecision" }),
+		);
 	});
 
 	it("is gone as soon as there is a decision", async () => {
@@ -484,9 +500,11 @@ describe("the action table (inventory §1.10)", () => {
 
 		await userEvent.press(screen.getByLabelText("Create Decision"));
 
-		expect(mockDrawer.showDrawer).toHaveBeenCalledWith("Create Decision", expect.anything(), {
-			type: "createDecision",
-		});
+		expect(mockDrawer.showDrawer).toHaveBeenCalledWith(
+			"Create Decision",
+			expect.anything(),
+			expect.objectContaining({ type: "createDecision" }),
+		);
 	});
 
 	it("dismissing the welcome card writes the flag", async () => {
@@ -839,9 +857,11 @@ describe("filtering the queue", () => {
 		await user.type(screen.getByTestId("queue-search-input"), "pizza");
 
 		await user.press(await screen.findByText("No decisions match “pizza”"));
-		expect(mockDrawer.showDrawer).toHaveBeenCalledWith("Create Decision", expect.anything(), {
-			type: "createDecision",
-		});
+		expect(mockDrawer.showDrawer).toHaveBeenCalledWith(
+			"Create Decision",
+			expect.anything(),
+			expect.objectContaining({ type: "createDecision" }),
+		);
 	});
 
 	it("cancel throws the search away", async () => {
@@ -856,5 +876,291 @@ describe("filtering the queue", () => {
 		await user.press(screen.getByLabelText("Cancel search"));
 		expect(screen.queryByTestId("queue-search-input")).toBeNull();
 		expect(shownTitles()).toEqual(["Where are we eating?", "Beach trip in May", "Which couch?"]);
+	});
+});
+
+/* ----------------------------------------------------------------- drafts - */
+
+/**
+ * Save as draft (migration 028). The drawer is wired up as a miniature
+ * `BottomDrawer` again: it keeps the node and title it was last handed, and
+ * `close()` is the close circle / scrim — the `onRequestClose` the sheet was
+ * opened with, which is what the real provider's `requestClose` calls.
+ */
+describe("closing the create sheet, and drafts", () => {
+	let pushSheet: ((node: React.ReactNode) => void) | null = null;
+	let sheetTitle = "";
+	let guard: (() => void) | undefined;
+
+	function Harness() {
+		const [sheet, setSheet] = React.useState<React.ReactNode>(null);
+		pushSheet = setSheet;
+		return (
+			<>
+				<Home />
+				{sheet}
+			</>
+		);
+	}
+
+	const close = () => act(() => guard?.());
+
+	beforeEach(() => {
+		mockDrawer.showDrawer.mockImplementation(
+			(
+				title: string,
+				node: React.ReactNode,
+				options?: { type?: string; onRequestClose?: () => void },
+			) => {
+				mockDrawer.isVisible = true;
+				mockDrawer.drawerType = options?.type ?? null;
+				sheetTitle = title;
+				guard = options?.onRequestClose;
+				pushSheet?.(node);
+			},
+		);
+		mockDrawer.updateContent.mockImplementation((node: React.ReactNode, title?: string) => {
+			if (title !== undefined) sheetTitle = title;
+			pushSheet?.(node);
+		});
+		mockDrawer.hideDrawer.mockImplementation(() => {
+			mockDrawer.isVisible = false;
+			mockDrawer.drawerType = null;
+			guard = undefined;
+			pushSheet?.(null);
+		});
+	});
+
+	afterEach(() => {
+		mockDrawer.showDrawer.mockReset();
+		mockDrawer.updateContent.mockReset();
+		mockDrawer.hideDrawer.mockReset();
+		mockHooks.createNewDecision.mockReset();
+		pushSheet = null;
+		guard = undefined;
+	});
+
+	async function openSheet() {
+		render(<Harness />);
+		await act(async () => {});
+		const user = userEvent.setup();
+		await user.press(screen.getByLabelText("Create Decision"));
+		return user;
+	}
+
+	it("closes an empty sheet straight away, asking nothing", async () => {
+		const user = await openSheet();
+		await user.press(screen.getByLabelText("Cancel"));
+
+		expect(mockDrawer.hideDrawer).toHaveBeenCalled();
+		expect(screen.queryByTestId("save-draft-prompt")).toBeNull();
+		expect(mockDrafts.saveDraft).not.toHaveBeenCalled();
+	});
+
+	it("asks with exactly three choices once something is typed", async () => {
+		const user = await openSheet();
+		await user.type(screen.getByLabelText("Title"), "Dinner Friday");
+		await close();
+
+		expect(mockDrawer.hideDrawer).not.toHaveBeenCalled();
+		const prompt = screen.getByTestId("save-draft-prompt");
+		expect(sheetTitle).toBe("Save as a draft?");
+		// The three choices, in order, and nothing else that can be pressed.
+		const labels = within(prompt)
+			.getAllByLabelText(/.+/)
+			.filter((node) => typeof node.props.onPress === "function" || node.props.role === "button")
+			.map((node) => node.props.accessibilityLabel);
+		expect([...new Set(labels)]).toEqual(["Keep editing", "Save as draft", "Discard"]);
+		expect(within(prompt).getByText(/“Dinner Friday” isn’t shared yet/)).toBeTruthy();
+	});
+
+	it("the form's own Cancel asks too", async () => {
+		const user = await openSheet();
+		await user.type(screen.getByLabelText("Title"), "Dinner Friday");
+		await user.press(screen.getByLabelText("Cancel"));
+
+		expect(screen.getByTestId("save-draft-prompt")).toBeTruthy();
+		expect(mockDrawer.hideDrawer).not.toHaveBeenCalled();
+	});
+
+	it("Keep editing goes back to the form with everything still in it", async () => {
+		const user = await openSheet();
+		await user.type(screen.getByLabelText("Title"), "Dinner Friday");
+		await close();
+		await user.press(screen.getByLabelText("Keep editing"));
+
+		expect(screen.queryByTestId("save-draft-prompt")).toBeNull();
+		expect(screen.getByLabelText("Title").props.value).toBe("Dinner Friday");
+		expect(sheetTitle).toBe("Create Decision");
+	});
+
+	it("closing the prompt itself means Keep editing, never discard", async () => {
+		const user = await openSheet();
+		await user.type(screen.getByLabelText("Title"), "Dinner Friday");
+		await close();
+		await close();
+
+		expect(screen.queryByTestId("save-draft-prompt")).toBeNull();
+		expect(screen.getByLabelText("Title").props.value).toBe("Dinner Friday");
+		expect(mockDrawer.hideDrawer).not.toHaveBeenCalled();
+	});
+
+	it("Save as draft saves the form, including a custom option still being typed, then closes", async () => {
+		const user = await openSheet();
+		await user.type(screen.getByLabelText("Title"), "Dinner Friday");
+		await user.press(screen.getByLabelText("Add Custom Option"));
+		// Not confirmed, and no blur — a phone's close circle does not blur.
+		await user.type(screen.getByLabelText("Custom option 1"), "Tacos", { skipBlur: true });
+		await close();
+		await user.press(screen.getByLabelText("Save as draft"));
+
+		expect(mockDrafts.saveDraft).toHaveBeenCalledTimes(1);
+		const [saved, draftId] = mockDrafts.saveDraft.mock.calls[0];
+		expect(saved.title).toBe("Dinner Friday");
+		expect(saved.customOptions.map((o: { title: string }) => o.title)).toEqual(["Tacos"]);
+		expect(draftId).toBeNull();
+		expect(mockDrawer.hideDrawer).toHaveBeenCalled();
+	});
+
+	it("a failed save says why and keeps the sheet open", async () => {
+		mockDrafts.saveDraft.mockResolvedValue(
+			"Drafts aren't ready yet. Try again after the next update.",
+		);
+		const user = await openSheet();
+		await user.type(screen.getByLabelText("Title"), "Dinner Friday");
+		await close();
+		await user.press(screen.getByLabelText("Save as draft"));
+
+		expect(screen.getByTestId("save-draft-error")).toBeTruthy();
+		expect(mockDrawer.hideDrawer).not.toHaveBeenCalled();
+		await user.press(screen.getByLabelText("Keep editing"));
+		expect(screen.getByLabelText("Title").props.value).toBe("Dinner Friday");
+	});
+
+	it("Discard closes without saving anything", async () => {
+		const user = await openSheet();
+		await user.type(screen.getByLabelText("Title"), "Dinner Friday");
+		await close();
+		await user.press(screen.getByLabelText("Discard"));
+
+		expect(mockDrafts.saveDraft).not.toHaveBeenCalled();
+		expect(mockDrafts.removeDraft).not.toHaveBeenCalled();
+		expect(mockDrawer.hideDrawer).toHaveBeenCalled();
+	});
+
+	describe("with a saved draft", () => {
+		const draftData = {
+			title: "Anniversary trip",
+			description: "Somewhere warm",
+			dueDate: "",
+			decisionType: "vote",
+			selectedOptionListId: "",
+			selectedOptions: [],
+			customOptions: [
+				{ id: "c1", title: "Lisbon", selected: false },
+				{ id: "c2", title: "Kyoto", selected: false },
+			],
+		};
+
+		beforeEach(() => {
+			mockDrafts.drafts = [{ id: "draft-1", data: draftData, updatedAt: new Date().toISOString() }];
+		});
+
+		it("shows it in the queue, marked as a draft", async () => {
+			render(<Harness />);
+			await act(async () => {});
+
+			const section = screen.getByTestId("drafts-section");
+			expect(within(section).getByText("Drafts")).toBeTruthy();
+			expect(within(section).getByText("Only you can see these")).toBeTruthy();
+			expect(within(section).getByTestId("draft-badge")).toBeTruthy();
+			expect(within(section).getByText("Anniversary trip")).toBeTruthy();
+			expect(within(section).getByText("Vote · 2 options")).toBeTruthy();
+		});
+
+		it("hides drafts while a status chip is on", async () => {
+			mockHooks.decisions = [decision()];
+			render(<Harness />);
+			await act(async () => {});
+			const user = userEvent.setup();
+			await user.press(screen.getByLabelText("Your turn, 1 decision"));
+
+			expect(screen.queryByTestId("drafts-section")).toBeNull();
+		});
+
+		it("reopens it prefilled, and publishing it removes the draft", async () => {
+			mockHooks.createNewDecision.mockResolvedValue({ id: "new" });
+			render(<Harness />);
+			await act(async () => {});
+			const user = userEvent.setup();
+
+			await user.press(screen.getByLabelText("Continue draft: Anniversary trip"));
+			expect(screen.getByLabelText("Title").props.value).toBe("Anniversary trip");
+			expect(screen.getByText("Lisbon")).toBeTruthy();
+
+			const submit = screen.getAllByLabelText("Create Decision");
+			await user.press(submit[submit.length - 1]);
+
+			expect(mockHooks.createNewDecision).toHaveBeenCalledWith(
+				expect.objectContaining({ title: "Anniversary trip" }),
+			);
+			expect(mockDrafts.removeDraft).toHaveBeenCalledWith("draft-1");
+		});
+
+		it("closing it unchanged asks nothing — it is already saved", async () => {
+			render(<Harness />);
+			await act(async () => {});
+			const user = userEvent.setup();
+			await user.press(screen.getByLabelText("Continue draft: Anniversary trip"));
+			await close();
+
+			expect(screen.queryByTestId("save-draft-prompt")).toBeNull();
+			expect(mockDrawer.hideDrawer).toHaveBeenCalled();
+		});
+
+		it("changed, it saves over the same draft", async () => {
+			render(<Harness />);
+			await act(async () => {});
+			const user = userEvent.setup();
+			await user.press(screen.getByLabelText("Continue draft: Anniversary trip"));
+			await user.type(screen.getByLabelText("Title"), " in May");
+			await close();
+
+			expect(sheetTitle).toBe("Save your changes?");
+			await user.press(screen.getByLabelText("Save as draft"));
+			expect(mockDrafts.saveDraft).toHaveBeenCalledWith(
+				expect.objectContaining({ title: "Anniversary trip in May" }),
+				"draft-1",
+			);
+		});
+
+		it("changed, Discard throws the draft away", async () => {
+			render(<Harness />);
+			await act(async () => {});
+			const user = userEvent.setup();
+			await user.press(screen.getByLabelText("Continue draft: Anniversary trip"));
+			await user.type(screen.getByLabelText("Title"), "!");
+			await close();
+			await user.press(screen.getByLabelText("Discard draft"));
+
+			expect(mockDrafts.removeDraft).toHaveBeenCalledWith("draft-1");
+			expect(mockDrafts.saveDraft).not.toHaveBeenCalled();
+		});
+
+		it("the trash asks first, then the draft leaves", async () => {
+			render(<Harness />);
+			await act(async () => {});
+			const user = userEvent.setup();
+			await user.press(screen.getByLabelText("Discard draft: Anniversary trip"));
+
+			expect(sheetTitle).toBe("Discard this draft?");
+			expect(mockDrafts.removeDraft).not.toHaveBeenCalled();
+			expect(
+				screen.getByText("“Anniversary trip” will be deleted. Your partner never saw it."),
+			).toBeTruthy();
+
+			await user.press(screen.getByLabelText("Delete"));
+			await waitFor(() => expect(mockDrafts.removeDraft).toHaveBeenCalledWith("draft-1"));
+		});
 	});
 });
