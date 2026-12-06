@@ -106,6 +106,68 @@ describe("Textarea", () => {
 	});
 });
 
+// The drawer forms hand a keystroke's text back as `value` one commit late
+// (the screen re-pushes the sheet from a `useEffect`). React Native's
+// TextInput wrote that stale value back into the native field, so typed
+// characters flickered and dropped on iOS. `rerender` plays the late parent.
+describe.each([
+	["Input", Input],
+	["Textarea", Textarea],
+] as const)("%s, under a caller whose value lags behind the keystroke", (_name, Field) => {
+	const field = () => screen.getByLabelText("Field");
+
+	it("shows what was typed before the caller's value catches up", () => {
+		const onChangeText = jest.fn();
+		render(<Field accessibilityLabel="Field" value="C" onChangeText={onChangeText} />);
+
+		fireEvent.changeText(field(), "Ca");
+
+		expect(onChangeText).toHaveBeenCalledWith("Ca");
+		expect(field().props.value).toBe("Ca");
+	});
+
+	it("is not rewound by a late echo of an earlier keystroke", () => {
+		const onChangeText = jest.fn();
+		const { rerender } = render(
+			<Field accessibilityLabel="Field" value="C" onChangeText={onChangeText} />,
+		);
+
+		fireEvent.changeText(field(), "Ca");
+		fireEvent.changeText(field(), "Cat");
+		rerender(<Field accessibilityLabel="Field" value="Ca" onChangeText={onChangeText} />);
+
+		expect(field().props.value).toBe("Cat");
+
+		rerender(<Field accessibilityLabel="Field" value="Cat" onChangeText={onChangeText} />);
+		expect(field().props.value).toBe("Cat");
+	});
+
+	it("takes a value the caller sets on its own, such as a reset", () => {
+		const onChangeText = jest.fn();
+		const { rerender } = render(
+			<Field accessibilityLabel="Field" value="" onChangeText={onChangeText} />,
+		);
+
+		fireEvent.changeText(field(), "Tacos");
+		rerender(<Field accessibilityLabel="Field" value="Tacos" onChangeText={onChangeText} />);
+		rerender(<Field accessibilityLabel="Field" value="" onChangeText={onChangeText} />);
+
+		expect(field().props.value).toBe("");
+
+		rerender(<Field accessibilityLabel="Field" value="pizza" onChangeText={onChangeText} />);
+		expect(field().props.value).toBe("pizza");
+	});
+
+	it("stays uncontrolled when it is given no value", () => {
+		render(<Field accessibilityLabel="Field" defaultValue="Ramen" />);
+
+		fireEvent.changeText(field(), "Ramen bar");
+
+		expect(field().props.value).toBeUndefined();
+		expect(field().props.defaultValue).toBe("Ramen");
+	});
+});
+
 describe("FieldLabel", () => {
 	it("renders its text", () => {
 		render(<FieldLabel>Title</FieldLabel>);
