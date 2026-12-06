@@ -352,3 +352,9 @@ s3_secret_key = "env(S3_SECRET_KEY)"
 # valid JWT, so verify_jwt alone does not keep anonymous callers out.
 [functions.send-partner-invite]
 verify_jwt = true
+
+# Called by the database (pg_net), never by the app, so there is no user JWT
+# to verify. The function checks the x-push-secret header against its
+# PUSH_WEBHOOK_SECRET instead, and refuses everything when that is unset.
+[functions.send-push-notification]
+verify_jwt = false

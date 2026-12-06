@@ -331,4 +331,34 @@ await test("notification_wanted: only an explicit false turns an event off; miss
 	assert.equal(await wanted({ new_decision: null }, "new_decision"), true);
 });
 
+// ---------------------------------------------------------------------------
+// push_tickets (031): server-only
+// ---------------------------------------------------------------------------
+
+await test("031 applies twice; the app can neither read nor write push tickets", async () => {
+	const db = await fresh();
+	await db.exec(
+		fs.readFileSync(new URL("../migrations/031_push_tickets.sql", import.meta.url), "utf8"),
+	);
+	await db.exec(
+		`INSERT INTO public.push_tickets (ticket_id, expo_token) VALUES ('t-1','${A_TOKEN}')`,
+	);
+	await asUser(db, A);
+	assert.deepEqual(await rows(db, "SELECT * FROM public.push_tickets"), []);
+	await rejects(
+		db.exec(`INSERT INTO public.push_tickets (ticket_id, expo_token) VALUES ('t-2','${A_TOKEN}')`),
+	);
+});
+
+await test("a token's tickets go with it (sign-out, dead token, account deletion)", async () => {
+	const db = await fresh();
+	await db.exec(
+		`INSERT INTO public.push_tickets (ticket_id, expo_token) VALUES ('t-1','${A_TOKEN}')`,
+	);
+	await asUser(db, A);
+	await db.exec(`DELETE FROM public.push_tokens WHERE expo_token='${A_TOKEN}'`);
+	await asAdmin(db);
+	assert.equal(await n(db, "SELECT count(*)::int AS n FROM public.push_tickets"), 0);
+});
+
 console.log(`\n${passed} passed`);
