@@ -26,6 +26,8 @@ const STUB = `
   CREATE OR REPLACE FUNCTION public.push_http_post(p_payload jsonb) RETURNS void AS $$
     INSERT INTO public.test_push_log (payload) VALUES (p_payload);
   $$ LANGUAGE sql SECURITY DEFINER SET search_path = '';
+  CREATE OR REPLACE FUNCTION public.push_configured() RETURNS boolean AS $$ SELECT true $$
+    LANGUAGE sql SECURITY DEFINER SET search_path = '';
 `;
 
 async function fresh() {
@@ -139,6 +141,82 @@ await test("the recipient comes from the couple, never from partner_id", async (
 	// A spoofs partner_id to someone outside the couple: the outsider hears nothing.
 	await create(db, A, { id: D(1), partner: OUTSIDER });
 	assert.deepEqual(await sent(db), [["B", "new_decision", null, null]]);
+});
+
+await test("rewriting creator_id to a stranger pushes nothing to anyone", async () => {
+	const db = await fresh();
+	await create(db, A, { id: D(1), type: "poll" });
+	await sent(db);
+	// The decisions UPDATE policy lets a member rewrite creator_id.
+	await asUser(db, A);
+	await db.exec(
+		`UPDATE public.decisions SET creator_id='${OUTSIDER}', title='SPAM' WHERE id='${D(1)}'`,
+	);
+	await db.exec(`UPDATE public.decisions SET current_round = 2 WHERE id='${D(1)}'`);
+	await db.exec(`UPDATE public.decisions SET status='completed' WHERE id='${D(1)}'`);
+	assert.deepEqual(await sent(db), []);
+	// Nor via the deadline cron.
+	await asAdmin(db);
+	await db.exec(`INSERT INTO public.decisions
+    (id, couple_id, creator_id, partner_id, title, type, status, current_round, deadline, created_at)
+    VALUES ('${D(2)}','${COUPLE}','${OUTSIDER}','${A}','SPAM','poll','pending',1,
+            now() + interval '5 hours', now() - interval '3 days')`);
+	await db.exec("SELECT public.send_deadline_reminders()");
+	assert.deepEqual(await sent(db), []);
+});
+
+await test("nobody can make a couple row naming a stranger as their partner", async () => {
+	const db = await fresh();
+	const X = "c0000000-0000-0000-0000-0000000032ff";
+	await asUser(db, A);
+	await assert.rejects(
+		db.exec(
+			`INSERT INTO public.couples (id, user1_id, user2_id) VALUES ('${X}','${A}','${OUTSIDER}')`,
+		),
+	);
+	await assert.rejects(
+		db.exec(
+			`INSERT INTO public.couples (id, user1_id, user2_id) VALUES ('${X}','${OUTSIDER}','${A}')`,
+		),
+	);
+	await assert.rejects(
+		db.exec(`INSERT INTO public.couples (id, user1_id) VALUES ('${X}','${OUTSIDER}')`),
+	);
+	// The app's own shape (app/setup-partner.tsx) still works.
+	await asUser(db, SOLO);
+	await db.exec(
+		`INSERT INTO public.couples (id, user1_id, pending_partner_email) VALUES ('${X}','${SOLO}','p@x.com')`,
+	);
+});
+
+await test("a couple row alone is not membership: the stranger's own profile must agree", async () => {
+	const db = await fresh();
+	// Even a couple row that names OUTSIDER (as the old policy allowed)…
+	const X = "c0000000-0000-0000-0000-0000000032ee";
+	await asAdmin(db);
+	await db.exec(
+		`INSERT INTO public.couples (id, user1_id, user2_id) VALUES ('${X}','${SOLO}','${OUTSIDER}')`,
+	);
+	await db.exec(`UPDATE public.profiles SET couple_id='${X}' WHERE id='${SOLO}'`);
+	// …does not reach them: OUTSIDER's profile is in their own couple.
+	await create(db, SOLO, { id: D(1), partner: OUTSIDER, couple: X, title: "SPAM" });
+	assert.deepEqual(await sent(db), []);
+});
+
+await test("the winner named is always an option of this decision", async () => {
+	const db = await fresh();
+	await create(db, A, { id: D(1) });
+	await create(db, A, { id: D(2) });
+	await options(db, D(2), 1);
+	await sent(db);
+	await asUser(db, B);
+	await db.exec(
+		`UPDATE public.decisions SET status='completed', final_decision='${OPT(1)}' WHERE id='${D(1)}'`,
+	);
+	assert.deepEqual(await sent(db), [
+		["A", "decision_completed", 1, null],
+		["B", "decision_completed", 1, null],
+	]);
 });
 
 await test("no partner yet (partner_id = creator): nobody is notified", async () => {
@@ -317,6 +395,17 @@ await test("not configured (no pg_net, no Vault): the real transport is a quiet 
 	await create(db, A, { id: D(1) });
 	await asAdmin(db);
 	assert.equal((await db.query(`SELECT 1 FROM public.decisions WHERE id='${D(1)}'`)).rows.length, 1);
+	// The deadline cron leaves reminders un-sent until push is set up.
+	await db.exec(`INSERT INTO public.decisions
+    (id, couple_id, creator_id, partner_id, title, type, status, current_round, deadline, created_at)
+    VALUES ('${D(2)}','${COUPLE}','${A}','${B}','Due','vote','pending',1,
+            now() + interval '5 hours', now() - interval '3 days')`);
+	assert.equal((await db.query("SELECT public.send_deadline_reminders() AS n")).rows[0].n, 0);
+	assert.equal(
+		(await db.query(`SELECT deadline_reminder_sent AS s FROM public.decisions WHERE id='${D(2)}'`))
+			.rows[0].s,
+		false,
+	);
 });
 
 await test("configured: one pg_net POST to the Vault URL, with the Vault secret in x-push-secret", async () => {
@@ -343,8 +432,11 @@ await test("configured: one pg_net POST to the Vault URL, with the Vault secret 
     ('push_function_url', ' https://ref.supabase.co/functions/v1/send-push-notification ')`);
 	await create(db, A, { id: D(1) });
 	assert.deepEqual(await requests(), []);
+	const configured = async () => (await db.query("SELECT public.push_configured() AS c")).rows[0].c;
+	assert.equal(await configured(), false);
 
 	await db.exec(`INSERT INTO vault.decrypted_secrets VALUES ('push_webhook_secret', 'shh')`);
+	assert.equal(await configured(), true);
 	await create(db, A, { id: D(2) });
 	const reqs = await requests();
 	assert.equal(reqs.length, 1);
@@ -364,6 +456,8 @@ await test("the app cannot call the push functions directly", async () => {
 		`SELECT public.push_http_post('{}')`,
 		`SELECT public.notify_push('${B}', 'new_decision', '${D(1)}', 'Spam')`,
 		`SELECT public.decision_partner('${COUPLE}', '${A}')`,
+		`SELECT public.in_couple('${COUPLE}', '${A}')`,
+		`SELECT public.push_configured()`,
 		`SELECT public.send_deadline_reminders()`,
 		`SELECT public.push_check_receipts()`,
 	]) {

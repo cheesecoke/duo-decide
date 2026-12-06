@@ -30,6 +30,11 @@ Who hears what (rules in `documents/ROUND_LOGIC.md`):
 | `decision_completed`   | both, with the winning option                                                                                                                                            |
 | `deadline_approaching` | whoever has not voted in the current round (never the creator in vote mode or round 3); once per deadline, only for decisions made more than a day before their deadline |
 
+Recipients are only ever real members of the decision's couple: the couple row
+names them and their own profile's `couple_id` agrees (`in_couple()`, 032).
+`decisions.partner_id` / `creator_id` are never trusted on their own, and 032
+narrows the couples INSERT policy to `user1_id = auth.uid() AND user2_id IS NULL`.
+
 A person gets a push only if their preference for that event is not `false`
 and they have a registered device. Drafts never notify.
 
@@ -80,6 +85,11 @@ app build.
    select extname from pg_extension where extname in ('pg_net', 'pg_cron');      -- both
    select jobname, schedule, active from cron.job where jobname like 'duo-%';      -- two jobs
    select name from vault.decrypted_secrets where name like 'push_%';             -- two names
+   select public.push_configured();                                               -- true
+   -- couples: INSERT should be the single 032 policy; anything else predates the migrations
+   select policyname, cmd, qual, with_check from pg_policies where tablename = 'couples';
+   -- profiles: no UPDATE policy with qual = true (030 drops it)
+   select policyname, cmd, qual, with_check from pg_policies where tablename = 'profiles';
    ```
    ```sh
    # 401 without the secret, 200 with it:

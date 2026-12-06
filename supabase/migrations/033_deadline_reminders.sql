@@ -27,7 +27,11 @@
 -- are (re)scheduled by name, so running this twice keeps one of each. If
 -- pg_cron cannot be enabled the migration still applies and says so; the
 -- functions can be scheduled later with the two cron.schedule calls at the
--- bottom. Like 032, everything is a quiet no-op until the Vault secrets exist.
+-- bottom. Like 032, everything is a quiet no-op until the Vault secrets exist,
+-- and until then no reminder is marked sent (push_configured), so decisions
+-- that fall due before setup still get theirs afterwards.
+--
+-- Only real members of the decision's couple are reminded (032's in_couple).
 --
 -- Idempotent: safe to run twice.
 
@@ -72,6 +76,12 @@ DECLARE
   v_round integer;
   v_sent integer := 0;
 BEGIN
+  -- Not set up yet: leave every flag alone, so nothing is marked as reminded
+  -- that was never sent.
+  IF NOT public.push_configured() THEN
+    RETURN 0;
+  END IF;
+
   FOR d IN
     SELECT id, couple_id, creator_id, title, type, current_round
     FROM public.decisions
@@ -89,10 +99,9 @@ BEGIN
     BEGIN
       UPDATE public.decisions SET deadline_reminder_sent = true WHERE id = d.id;
 
+      -- Only real members of the couple (032's in_couple) are ever reminded.
+      CONTINUE WHEN NOT public.in_couple(d.couple_id, d.creator_id);
       v_partner := public.decision_partner(d.couple_id, d.creator_id);
-      IF v_partner = d.creator_id THEN
-        v_partner := NULL;
-      END IF;
       v_round := coalesce(d.current_round, 1);
 
       -- The partner acts in every mode and round, until they have voted.

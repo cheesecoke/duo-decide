@@ -20,11 +20,22 @@
 -- Drafts never notify: they live in decision_drafts (028), which has no
 -- trigger. Publishing one inserts a decision, which is a new decision.
 --
--- Who the partner is comes from the couple row, never from
--- decisions.partner_id: the app writes partner_id itself (and writes the
--- creator there when there is no partner yet), and the decisions INSERT
--- policy checks only the creator. Trusting it would let anyone push a title
--- of their choosing to any account.
+-- Nobody can use this to push their own text to a stranger. Recipients are
+-- only ever real members of the decision's couple, checked two ways
+-- (in_couple): the couple row names them AND their own profile's couple_id
+-- is that couple. Neither decisions.partner_id nor decisions.creator_id is
+-- trusted on its own: the app writes partner_id itself (the creator, when
+-- there is no partner yet), the decisions INSERT policy checks only the
+-- creator, and the UPDATE policy lets a member rewrite creator_id. A profile's
+-- couple_id can only be written by its owner (030 dropped the policy that let
+-- anyone write it) or by the SECURITY DEFINER linking.
+--
+-- For the same reason the couples INSERT policy is narrowed here. Since 002
+-- it allowed `user1_id = auth.uid() OR user2_id = auth.uid()`, so anyone could
+-- create a couple row naming any account as their partner. The app only ever
+-- inserts `{ user1_id: me, pending_partner_email }` (app/setup-partner.tsx);
+-- the partner is linked later by SECURITY DEFINER code (handle_new_user). Now:
+-- user1_id = auth.uid() AND user2_id IS NULL.
 --
 -- Payloads carry the decision's id and title, the round, and the winning
 -- option once decided. Never a vote, never who picked what mid-round.
@@ -63,6 +74,34 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
   RAISE WARNING 'pg_net could not be enabled (%). Enable it under Database → Extensions; pushes stay off until then.', SQLERRM;
 END $$;
+
+-- A couple row can only be created by its first member, alone.
+DROP POLICY IF EXISTS "Users can create couples" ON public.couples;
+CREATE POLICY "Users can create couples"
+  ON public.couples FOR INSERT
+  WITH CHECK (user1_id = auth.uid() AND user2_id IS NULL);
+
+-- ---------------------------------------------------------------------------
+-- push_configured: are pg_net and both Vault secrets there? The deadline
+-- cron (033) only marks reminders sent when this is true, so decisions that
+-- fall due before setup still get theirs once it is done.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.push_configured()
+RETURNS boolean AS $$
+BEGIN
+  IF to_regnamespace('net') IS NULL OR to_regclass('vault.decrypted_secrets') IS NULL THEN
+    RETURN false;
+  END IF;
+  RETURN (
+    SELECT count(DISTINCT name) = 2
+    FROM vault.decrypted_secrets
+    WHERE name IN ('push_function_url', 'push_webhook_secret')
+      AND nullif(btrim(decrypted_secret), '') IS NOT NULL
+  );
+EXCEPTION WHEN OTHERS THEN
+  RETURN false;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '';
 
 -- ---------------------------------------------------------------------------
 -- push_http_post: the transport. The only function that knows about pg_net
@@ -150,17 +189,40 @@ COMMENT ON FUNCTION public.notify_push(uuid, text, uuid, text, integer, text) IS
   'Queues one push for one recipient if their preferences allow the event and they have a registered device.';
 
 -- ---------------------------------------------------------------------------
--- decision_partner: the couple member who is not the creator, or NULL
--- (no partner yet, or the creator is not in the couple).
+-- in_couple: the couple row names this person AND their own profile says
+-- they are in it. The only test of membership the notification code uses.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.in_couple(p_couple_id uuid, p_user uuid)
+RETURNS boolean AS $$
+  SELECT p_user IS NOT NULL AND p_couple_id IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM public.couples c
+    JOIN public.profiles p ON p.id = p_user
+    WHERE c.id = p_couple_id
+      AND p_user IN (c.user1_id, c.user2_id)
+      AND p.couple_id = p_couple_id
+  );
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '';
+
+-- ---------------------------------------------------------------------------
+-- decision_partner: the couple member who is not the creator, or NULL (no
+-- partner yet, or either of them fails in_couple).
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.decision_partner(p_couple_id uuid, p_creator_id uuid)
 RETURNS uuid AS $$
-  SELECT CASE
-    WHEN c.user1_id = p_creator_id THEN c.user2_id
-    WHEN c.user2_id = p_creator_id THEN c.user1_id
-  END
-  FROM public.couples c
-  WHERE c.id = p_couple_id;
+  SELECT partner
+  FROM (
+    SELECT CASE
+      WHEN c.user1_id = p_creator_id THEN c.user2_id
+      WHEN c.user2_id = p_creator_id THEN c.user1_id
+    END AS partner
+    FROM public.couples c
+    WHERE c.id = p_couple_id
+  ) x
+  WHERE partner IS NOT NULL
+    AND partner <> p_creator_id
+    AND public.in_couple(p_couple_id, p_creator_id)
+    AND public.in_couple(p_couple_id, partner);
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '';
 
 -- ---------------------------------------------------------------------------
@@ -176,7 +238,7 @@ BEGIN
       RETURN NEW;
     END IF;
     v_partner := public.decision_partner(NEW.couple_id, NEW.creator_id);
-    IF v_partner IS NOT NULL AND v_partner <> NEW.creator_id THEN
+    IF v_partner IS NOT NULL THEN
       PERFORM public.notify_push(v_partner, 'new_decision', NEW.id, NEW.title);
     END IF;
   EXCEPTION WHEN OTHERS THEN
@@ -201,18 +263,18 @@ DECLARE
   v_winner text;
 BEGIN
   BEGIN
-    IF NEW.deleted_at IS NOT NULL THEN
+    -- A creator who is not a real member of the couple (creator_id can be
+    -- rewritten by a member) gets nothing, and neither does anyone else.
+    IF NEW.deleted_at IS NOT NULL OR NOT public.in_couple(NEW.couple_id, NEW.creator_id) THEN
       RETURN NEW;
     END IF;
 
     v_partner := public.decision_partner(NEW.couple_id, NEW.creator_id);
-    IF v_partner = NEW.creator_id THEN
-      v_partner := NULL;
-    END IF;
 
     IF NEW.status = 'completed' AND OLD.status IS DISTINCT FROM 'completed' THEN
       IF NEW.final_decision IS NOT NULL THEN
-        SELECT title INTO v_winner FROM public.decision_options WHERE id = NEW.final_decision;
+        SELECT title INTO v_winner FROM public.decision_options
+        WHERE id = NEW.final_decision AND decision_id = NEW.id;
       END IF;
       PERFORM public.notify_push(NEW.creator_id, 'decision_completed', NEW.id, NEW.title, NEW.current_round, v_winner);
       PERFORM public.notify_push(v_partner, 'decision_completed', NEW.id, NEW.title, NEW.current_round, v_winner);
@@ -248,6 +310,8 @@ CREATE TRIGGER decisions_notify_progress
 -- ---------------------------------------------------------------------------
 REVOKE ALL ON FUNCTION public.push_http_post(jsonb) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notify_push(uuid, text, uuid, text, integer, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.push_configured() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.in_couple(uuid, uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.decision_partner(uuid, uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notify_new_decision() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notify_decision_progress() FROM PUBLIC, anon, authenticated;
