@@ -9,6 +9,7 @@ import { CircleButton } from "@/components/ui/reusables/circle-button/circle-but
 import { useAuth } from "@/context/supabase-provider";
 import { passwordActionLabel } from "@/lib/auth/password-identity";
 import { useDrawer } from "@/context/drawer-provider";
+import { useNotifications } from "@/context/notifications-provider";
 import { cancelPartnerInvitation, getUserContext, invitePartner } from "@/lib/database";
 import { usePersonPair } from "@/theme/PersonPairProvider";
 import { DEFAULT_PAIR, type HuePair, isHuePresetId } from "@/theme/pair-choice";
@@ -60,6 +61,36 @@ const Header = ({
 	// "Set password" for a Google-only account, which has none to change.
 	const passwordLabel = passwordActionLabel(session?.user);
 	const { a, b, setPair } = usePersonPair();
+	// The settings sheet's Notifications section (context/notifications-provider).
+	const {
+		permission: pushPermission,
+		preferences: pushPreferences,
+		busy: pushBusy,
+		error: pushError,
+		enable: enablePush,
+		openSettings: openPushSettings,
+		setPreference: setPushPreference,
+	} = useNotifications();
+	const notifications = useMemo(
+		() => ({
+			permission: pushPermission,
+			preferences: pushPreferences,
+			busy: pushBusy,
+			error: pushError,
+			onEnable: enablePush,
+			onOpenSettings: openPushSettings,
+			onToggle: setPushPreference,
+		}),
+		[
+			pushPermission,
+			pushPreferences,
+			pushBusy,
+			pushError,
+			enablePush,
+			openPushSettings,
+			setPushPreference,
+		],
+	);
 	const [userContext, setUserContext] = useState<UserContext | null>(userContextProp || null);
 	const [partnerEmail, setPartnerEmail] = useState("");
 	const [inviting, setInviting] = useState(false);
@@ -236,6 +267,7 @@ const Header = ({
 				error={inviteError}
 				pair={pair}
 				onPairChange={setPair}
+				notifications={notifications}
 				onInvite={handleInvitePartner}
 				onResendInvitation={handleResendInvitation}
 				onCancelInvitation={handleCancelInvitation}
@@ -255,6 +287,7 @@ const Header = ({
 			inviteError,
 			pair,
 			setPair,
+			notifications,
 			handleInvitePartner,
 			handleCancelInvitation,
 			handleResendInvitation,

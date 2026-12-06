@@ -150,6 +150,17 @@ jest.mock("@/lib/onboardingStorage", () => ({
 	setSeenPartnerIntro: jest.fn(() => Promise.resolve()),
 }));
 
+// Push notifications (context/notifications-provider): the pre-prompt hook
+// and a tapped notification's target, controlled here.
+const mockNotifications = {
+	noteFirstAction: jest.fn(),
+	pendingDecisionId: null as string | null,
+	clearPendingDecision: jest.fn(),
+};
+jest.mock("@/context/notifications-provider", () => ({
+	useNotifications: () => mockNotifications,
+}));
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Home = require("@/app/(protected)/(tabs)/index").default;
 
@@ -211,6 +222,7 @@ beforeEach(() => {
 	mockDrafts.drafts = [];
 	mockDrafts.saveDraft.mockReset().mockResolvedValue(null);
 	mockDrafts.removeDraft.mockReset().mockResolvedValue(undefined);
+	mockNotifications.pendingDecisionId = null;
 });
 
 /* ------------------------------------------------------------------ tests - */
@@ -1162,5 +1174,166 @@ describe("closing the create sheet, and drafts", () => {
 			await user.press(screen.getByLabelText("Delete"));
 			await waitFor(() => expect(mockDrafts.removeDraft).toHaveBeenCalledWith("draft-1"));
 		});
+	});
+});
+
+/* ---------------------------------------------------------- notifications - */
+
+describe("push notifications", () => {
+	// eslint-disable-next-line @typescript-eslint/no-require-imports
+	const { useFocusEffect } = require("expo-router");
+	// eslint-disable-next-line @typescript-eslint/no-require-imports
+	const { isDecisionOnScreen, setDecisionsOnScreen } = require("@/lib/notifications");
+
+	afterEach(() => setDecisionsOnScreen([]));
+
+	it("a vote is when the pre-prompt is offered, with the partner's name", async () => {
+		mockHooks.handleVote.mockResolvedValueOnce(undefined);
+		mockHooks.decisions = [
+			decision({
+				options: [
+					{ id: "o1", title: "Tacos", selected: true },
+					{ id: "o2", title: "Ramen", selected: false },
+				],
+			}),
+		];
+		await renderScreen();
+
+		await userEvent.press(screen.getByTestId("decision-card-cta"));
+		await waitFor(() => expect(mockNotifications.noteFirstAction).toHaveBeenCalledWith("Sam"));
+	});
+
+	it("so is a poll vote", async () => {
+		mockHooks.handlePollVote.mockResolvedValueOnce(undefined);
+		mockHooks.decisions = [
+			decision({
+				type: "poll",
+				options: [
+					{ id: "o1", title: "Tacos", selected: true },
+					{ id: "o2", title: "Ramen", selected: false },
+				],
+			}),
+		];
+		await renderScreen();
+
+		await userEvent.press(screen.getByTestId("decision-card-cta"));
+		await waitFor(() => expect(mockNotifications.noteFirstAction).toHaveBeenCalledWith("Sam"));
+	});
+
+	it("only selecting an option is not", async () => {
+		mockHooks.decisions = [decision()];
+		await renderScreen();
+		await userEvent.press(screen.getByLabelText("Tacos"));
+		expect(mockNotifications.noteFirstAction).not.toHaveBeenCalled();
+	});
+
+	describe("a create", () => {
+		let pushSheet: ((node: React.ReactNode) => void) | null = null;
+
+		function Harness() {
+			const [sheet, setSheet] = React.useState<React.ReactNode>(null);
+			pushSheet = setSheet;
+			return (
+				<>
+					<Home />
+					{sheet}
+				</>
+			);
+		}
+
+		beforeEach(() => {
+			mockDrawer.showDrawer.mockImplementation(
+				(_title: string, node: React.ReactNode, options?: { type?: string }) => {
+					mockDrawer.isVisible = true;
+					mockDrawer.drawerType = options?.type ?? null;
+					pushSheet?.(node);
+				},
+			);
+			mockDrawer.updateContent.mockImplementation((node: React.ReactNode) => pushSheet?.(node));
+		});
+
+		afterEach(() => {
+			mockDrawer.showDrawer.mockReset();
+			mockDrawer.updateContent.mockReset();
+			mockHooks.createNewDecision.mockReset();
+			pushSheet = null;
+		});
+
+		async function createOne() {
+			render(<Harness />);
+			await act(async () => {});
+			const user = userEvent.setup();
+			await user.press(screen.getByLabelText("Create Decision"));
+			await user.type(screen.getByLabelText("Title"), "Tacos?");
+			await user.press(screen.getByLabelText("Add Custom Option"));
+			await user.type(screen.getByLabelText("Custom option 1"), "Tacos");
+			await user.press(screen.getByLabelText("Add Custom Option"));
+			await user.type(screen.getByLabelText("Custom option 2"), "Ramen");
+			await user.press(screen.getByLabelText("Confirm options"));
+			await user.press(screen.getAllByLabelText("Create Decision")[1]);
+			await act(async () => {});
+		}
+
+		it("that lands offers the pre-prompt", async () => {
+			mockHooks.createNewDecision.mockResolvedValue({ id: "new" });
+			await createOne();
+			expect(mockNotifications.noteFirstAction).toHaveBeenCalledWith("Sam");
+		});
+
+		it("that fails does not", async () => {
+			mockHooks.createNewDecision.mockResolvedValue(null);
+			await createOne();
+			expect(mockNotifications.noteFirstAction).not.toHaveBeenCalled();
+		});
+	});
+
+	it("a tapped notification opens its decision: everything shown, that card open", async () => {
+		mockHooks.decisions = [
+			decision({ id: "d1", expanded: false }),
+			decision({ id: "d2", title: "Which couch?", expanded: false }),
+		];
+		mockNotifications.pendingDecisionId = "d2";
+		await renderScreen();
+
+		expect(mockNotifications.clearPendingDecision).toHaveBeenCalledTimes(1);
+		const update = mockHooks.setDecisions.mock.calls.at(-1)?.[0] as (d: UIDecision[]) => UIDecision[];
+		expect(update(mockHooks.decisions).map((d) => [d.id, d.expanded])).toEqual([
+			["d1", false],
+			["d2", true],
+		]);
+	});
+
+	it("waits for a decision the queue does not have yet", async () => {
+		mockHooks.decisions = [decision({ id: "d1" })];
+		mockNotifications.pendingDecisionId = "d-new";
+		await renderScreen();
+
+		// Realtime may still be bringing it in; nothing is cleared or opened yet.
+		expect(mockNotifications.clearPendingDecision).not.toHaveBeenCalled();
+		expect(mockHooks.setDecisions).not.toHaveBeenCalled();
+	});
+
+	it("waits for the queue to load", async () => {
+		mockHooks.loading = true;
+		mockHooks.decisions = [decision({ id: "d1" })];
+		mockNotifications.pendingDecisionId = "d1";
+		await renderScreen();
+		expect(mockNotifications.clearPendingDecision).not.toHaveBeenCalled();
+	});
+
+	it("while focused, its open cards are 'on screen' for the foreground banner", async () => {
+		mockHooks.decisions = [
+			decision({ id: "d1", expanded: true }),
+			decision({ id: "d2", expanded: false }),
+		];
+		await renderScreen();
+
+		const focus = (useFocusEffect as jest.Mock).mock.calls.at(-1)?.[0] as () => () => void;
+		const blur = focus();
+		expect(isDecisionOnScreen("d1")).toBe(true);
+		expect(isDecisionOnScreen("d2")).toBe(false);
+
+		blur();
+		expect(isDecisionOnScreen("d1")).toBe(false);
 	});
 });

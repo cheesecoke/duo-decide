@@ -1,6 +1,10 @@
 import * as React from "react";
 import { Pressable, View } from "react-native";
 
+import {
+	NotificationSettings,
+	type NotificationSettingsProps,
+} from "@/components/layout/notification-settings";
 import { Button } from "@/components/ui/reusables/button/button";
 import { FieldLabel, Input } from "@/components/ui/reusables/field/field";
 import { Caption } from "@/components/ui/reusables/headline/headline";
@@ -34,6 +38,11 @@ import type { UserContext } from "@/types/database";
  * everything else here — `Header` reads the pair off `usePersonPair()` and
  * pushes the result back through the same `updateContent`, so a pick
  * re-renders the open sheet in the colours it just chose.
+ *
+ * Notifications sits after Colours for the same reason: who hears about
+ * what between the two of you. It is `NotificationSettings`, pure as well;
+ * `Header` passes `useNotifications()` through. Without the prop the section
+ * is not drawn, which is what every older story and test still renders.
  */
 
 /**
@@ -102,6 +111,8 @@ type SettingsSheetProps = {
 	/** The active person pair, straight off `usePersonPair()` in the header. */
 	pair: HuePair;
 	onPairChange: (next: HuePair) => void;
+	/** The Notifications section's state and handlers. Omitted, it is not drawn. */
+	notifications?: Omit<NotificationSettingsProps, "partnerName">;
 	onInvite: () => void;
 	onResendInvitation: () => void;
 	onCancelInvitation: () => void;
@@ -126,6 +137,7 @@ function SettingsSheet({
 	error,
 	pair,
 	onPairChange,
+	notifications,
 	onInvite,
 	onResendInvitation,
 	onCancelInvitation,
@@ -242,6 +254,10 @@ function SettingsSheet({
 					partnerName={userContext?.partnerName ?? null}
 				/>
 			</View>
+
+			{notifications ? (
+				<NotificationSettings {...notifications} partnerName={userContext?.partnerName ?? null} />
+			) : null}
 
 			<View className="gap-1.5">
 				<FieldLabel>Account</FieldLabel>

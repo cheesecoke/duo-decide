@@ -72,6 +72,9 @@ jest.mock("@react-navigation/native", () => ({
 }));
 jest.mock("@/context/supabase-provider", () => ({ AuthProvider: mockLayer("auth") }));
 jest.mock("@/context/drawer-provider", () => ({ DrawerProvider: mockLayer("drawer") }));
+jest.mock("@/context/notifications-provider", () => ({
+	NotificationsProvider: mockLayer("notifications"),
+}));
 jest.mock("@/theme/PersonPairProvider", () => ({ PersonPairProvider: mockLayer("person-pair") }));
 jest.mock("@/components/layout/Header", () => ({ __esModule: true, default: () => null }));
 
@@ -169,14 +172,18 @@ describe("app/_layout — provider order", () => {
 		const navTheme = within(pair).getByTestId("nav-theme");
 		const auth = within(navTheme).getByTestId("auth");
 		const drawer = within(auth).getByTestId("drawer");
+		// Inside auth (it needs the session) and the drawer (the pre-prompt is
+		// a sheet), and above the navigator (the header's settings sheet reads it).
+		const notifications = within(drawer).getByTestId("notifications");
 
-		expect(within(drawer).getByTestId("stack")).toBeTruthy();
+		expect(within(notifications).getByTestId("stack")).toBeTruthy();
 	});
 
 	it("mounts exactly one of each", () => {
 		expect(screen.getAllByTestId("person-pair")).toHaveLength(1);
 		expect(screen.getAllByTestId("auth")).toHaveLength(1);
 		expect(screen.getAllByTestId("drawer")).toHaveLength(1);
+		expect(screen.getAllByTestId("notifications")).toHaveLength(1);
 		expect(screen.getAllByTestId("stack")).toHaveLength(1);
 	});
 });

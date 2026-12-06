@@ -21,6 +21,8 @@ const config: StorybookConfig = {
 		// The auth kit, and the shell the six auth screens stand in.
 		"../components/auth/**/*.stories.@(js|jsx|ts|tsx)",
 		"../components/modals/**/*.stories.@(js|jsx|ts|tsx)",
+		// The push pre-prompt.
+		"../components/notifications/**/*.stories.@(js|jsx|ts|tsx)",
 	],
 	addons: ["@storybook/addon-docs"],
 	framework: {

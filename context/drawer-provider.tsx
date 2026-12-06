@@ -9,6 +9,9 @@ import React, { createContext, useContext, useState, ReactNode, useCallback, use
  * deleting a decision takes it and every vote on it away from both people and
  * there is no undo, so it asks first —
  * `components/decision-queue/confirm-delete/confirm-delete.tsx`.
+ *
+ * `notificationPrompt` is the push pre-prompt, opened by
+ * `context/notifications-provider.tsx` after a first create or vote.
  */
 export type DrawerType =
 	| "createDecision"
@@ -17,6 +20,7 @@ export type DrawerType =
 	| "cardDetail"
 	| "settings"
 	| "confirmDelete"
+	| "notificationPrompt"
 	| null;
 
 interface DrawerOptions {

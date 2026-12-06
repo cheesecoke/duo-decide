@@ -8,6 +8,7 @@ import { PersonPairProvider } from "@/theme/PersonPairProvider";
 import type { HuePair } from "@/theme/pair-choice";
 import type { UserContext } from "@/types/database";
 import { DEFAULT_PAIR } from "@/theme/pair-choice";
+import { DEFAULT_NOTIFICATION_PREFERENCES } from "@/lib/notification-preferences";
 
 /**
  * SettingsSheet — FEATURE-INVENTORY §0.2, the mock's `settingsSheet()`
@@ -176,4 +177,31 @@ function LiveSheet() {
  */
 export const WithColours: Story = {
 	render: () => <LiveSheet />,
+};
+
+const NOTIFICATIONS = {
+	preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+	onEnable: () => {},
+	onOpenSettings: () => {},
+	onToggle: () => {},
+};
+
+/**
+ * The whole sheet as the iPhone app draws it, notifications on: the section
+ * sits between Colours and Account. Every state of the section itself is in
+ * `Shell/NotificationSettings`.
+ */
+export const WithNotifications: Story = {
+	args: {
+		userContext: { ...CHASE, partnerId: "user-2", partnerName: "Sam" },
+		notifications: { ...NOTIFICATIONS, permission: "granted" },
+	},
+};
+
+/** Notifications turned off in iOS Settings: the way back is one tap. */
+export const WithNotificationsDenied: Story = {
+	args: {
+		userContext: { ...CHASE, partnerId: "user-2", partnerName: "Sam" },
+		notifications: { ...NOTIFICATIONS, permission: "denied" },
+	},
 };

@@ -22,6 +22,7 @@ import {
 	stripAuthParams,
 } from "@/config/auth-link";
 import { getGoogleOAuthRedirectTo } from "@/config/oauth-redirect";
+import { unregisterPushToken } from "@/lib/notifications";
 
 /** Routes the auth router never redirects away from. */
 export const PUBLIC_ROUTES = ["/privacy", "/support"];
@@ -218,6 +219,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
 	};
 
 	const signOut = async () => {
+		// This phone stops receiving the account's pushes. First, while the
+		// session can still delete its own row; bounded and fail-soft, so it
+		// never holds the sign-out (lib/notifications.ts).
+		await unregisterPushToken();
 		const { error } = await supabase.auth.signOut();
 
 		if (error) {
@@ -235,7 +240,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
 		// The auth user is gone, so the server-side sign-out would 403; only
 		// the local session needs clearing. The routing effect then lands on
-		// Welcome.
+		// Welcome. The push token rows went with the profile (ON DELETE
+		// CASCADE, migration 029), so there is nothing to unregister.
 		await supabase.auth.signOut({ scope: "local" });
 		setSession(null);
 		setIsPasswordRecovery(false);

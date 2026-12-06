@@ -51,6 +51,12 @@ interface ContentLayoutProps {
 	 * `components/layout/keyboard.ts` for why that, and not a measurement.
 	 */
 	keyboardAware?: boolean;
+	/**
+	 * The scrollable body's ScrollView, for a screen that scrolls itself to
+	 * something (the queue, opening the card a tapped notification named).
+	 * Only the plain `scrollable` layout takes it.
+	 */
+	scrollRef?: React.Ref<ScrollView>;
 }
 
 /** v1: `padding: 18px 30px 24px 30px` — one object so the two branches cannot drift. */
@@ -61,6 +67,7 @@ const ContentLayout = ({
 	scrollable = false,
 	footerInset = 0,
 	keyboardAware = false,
+	scrollRef,
 }: ContentLayoutProps) => {
 	const padding = { ...PADDING, paddingBottom: PADDING.paddingBottom + footerInset };
 
@@ -145,6 +152,7 @@ const ContentLayout = ({
 					// the prop. `handled`: the card's Save / Done circles take the
 					// first tap with the keyboard up instead of only dismissing it.
 					<ScrollView
+						ref={scrollRef}
 						className="flex-1"
 						contentContainerStyle={padding}
 						automaticallyAdjustKeyboardInsets
