@@ -125,11 +125,76 @@ function useFocusRing({ onFocus, onBlur }: Pick<TextInputProps, "onFocus" | "onB
 	};
 }
 
+/**
+ * The field shows what was typed in the same render as the keystroke, even
+ * when the caller's `value` catches up later.
+ *
+ * Every drawer form (create decision, create list, add card, settings) is
+ * rendered by its screen and pushed into `BottomDrawer` through
+ * `updateContent` from a `useEffect`, so a keystroke's text only comes back
+ * as `value` one commit *after* the keystroke. React Native's `TextInput`
+ * re-renders on the keystroke itself, sees its last native text differ from
+ * the stale `value`, and writes the stale text back to the native field
+ * (`setTextAndSelection`); the next commit then writes the new text again.
+ * Typing fast lands keys in between, so characters flickered, vanished or
+ * came out with the caret in the wrong place (reported on iOS, Dec 2026).
+ *
+ * So the field keeps its own copy, updated with the keystroke, and treats a
+ * new `value` as one of two things:
+ * - an echo of something typed here (it is in `pending`): ignored, so a late
+ *   echo of an older keystroke cannot rewind the field;
+ * - anything else (a reset, a pre-filled title): adopted.
+ *
+ * The trade-off: a caller can no longer *reject* a keystroke by refusing to
+ * change `value` — no call site does. Without `value` the field is
+ * uncontrolled and this does nothing.
+ */
+function useTypedValue(
+	value: TextInputProps["value"],
+	onChangeText: TextInputProps["onChangeText"],
+) {
+	const [text, setText] = React.useState(value);
+	const lastValue = React.useRef(value);
+	const pending = React.useRef<string[]>([]);
+
+	React.useLayoutEffect(() => {
+		if (value === undefined) return;
+		if (value === text) {
+			// Caught up: nothing typed here is still on its way back.
+			pending.current = [];
+			lastValue.current = value;
+			return;
+		}
+		// The caller has not moved; it is behind what was typed, not changing it.
+		if (value === lastValue.current) return;
+		lastValue.current = value;
+
+		const echo = pending.current.indexOf(value);
+		if (echo !== -1) {
+			pending.current.splice(0, echo + 1);
+			return;
+		}
+		pending.current = [];
+		setText(value);
+	}, [value, text]);
+
+	const handleChangeText = (next: string) => {
+		if (value !== undefined) {
+			pending.current.push(next);
+			setText(next);
+		}
+		onChangeText?.(next);
+	};
+
+	return { value: value === undefined ? undefined : text, onChangeText: handleChangeText };
+}
+
 const Input = React.forwardRef<React.ComponentRef<typeof TextInput>, InputProps>(function Input(
-	{ className, size, invalid, onFocus, onBlur, ...props },
+	{ className, size, invalid, onFocus, onBlur, value, onChangeText, ...props },
 	ref,
 ) {
 	const { focused, handlers } = useFocusRing({ onFocus, onBlur });
+	const typed = useTypedValue(value, onChangeText);
 
 	return (
 		<TextInput
@@ -143,6 +208,7 @@ const Input = React.forwardRef<React.ComponentRef<typeof TextInput>, InputProps>
 				className,
 			)}
 			{...props}
+			{...typed}
 			{...handlers}
 		/>
 	);
@@ -161,8 +227,12 @@ const TEXTAREA_SIZE = {
 } as const;
 
 const Textarea = React.forwardRef<React.ComponentRef<typeof TextInput>, TextareaProps>(
-	function Textarea({ className, size, invalid, onFocus, onBlur, multiline = true, ...props }, ref) {
+	function Textarea(
+		{ className, size, invalid, onFocus, onBlur, multiline = true, value, onChangeText, ...props },
+		ref,
+	) {
 		const { focused, handlers } = useFocusRing({ onFocus, onBlur });
+		const typed = useTypedValue(value, onChangeText);
 
 		return (
 			<TextInput
@@ -181,6 +251,7 @@ const Textarea = React.forwardRef<React.ComponentRef<typeof TextInput>, Textarea
 					className,
 				)}
 				{...props}
+				{...typed}
 				{...handlers}
 			/>
 		);
